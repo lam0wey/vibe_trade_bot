@@ -106,9 +106,8 @@ class TradingEngine:
                 long_only=settings.long_only,
                 cash_sweep_enabled=settings.park_idle_cash,
                 cash_sweep_ticker=settings.cash_sweep_ticker,
-                cash_sweep_min_rub=settings.cash_sweep_min_rub,
-                cash_sweep_buffer_rub=settings.cash_sweep_buffer_rub,
                 sweep_min_rub=settings.cash_sweep_min_rub,
+                sweep_buffer_rub=settings.cash_sweep_buffer_rub,
                 sweep_buffer_pct=settings.sweep_buffer_pct,
                 sweep_cooldown_sec=settings.sweep_cooldown_sec,
             )
@@ -120,6 +119,7 @@ class TradingEngine:
         self.logs: deque[dict[str, str]] = deque(maxlen=120)
         self._task: asyncio.Task | None = None
         self._tick_counter = 0
+        self._warmed_up_strategy: str | None = None
 
         self.broker.record_equity_point()
         self._log(
@@ -129,7 +129,11 @@ class TradingEngine:
 
     def _create_broker(self) -> BaseBroker:
         if self.trade_mode in ("sandbox", "live"):
-            tok = settings.effective_live_token if self.trade_mode == "live" else (self.tinvest_token or settings.effective_sandbox_token)
+            tok = (
+                settings.effective_live_token
+                if self.trade_mode == "live"
+                else (settings.effective_sandbox_token or self.tinvest_token)
+            )
             return TInvestBroker(
                 token=tok,
                 trade_mode=self.trade_mode,
@@ -172,15 +176,25 @@ class TradingEngine:
             return False
         self.strategy_name = name
         self.strategy = STRATEGY_REGISTRY[name]()
+        self._warmed_up_strategy = None
         self._log("INFO", f"Стратегия переключена на '{name}'")
         return True
+
+    def set_execution_mode(self, mode: str) -> tuple[bool, str]:
+        if mode not in ("limit", "market"):
+            return False, "Mode must be 'limit' or 'market'"
+        if mode == "limit" and self.trade_mode in ("sandbox", "live"):
+            return False, "Лимитные ордера пока не поддерживаются для TInvestBroker; используйте режим market"
+        self.execution_mode = mode
+        return True, f"Режим ордеров: {mode}"
 
     async def switch_trade_mode(self, mode: str) -> tuple[bool, str]:
         mode = mode.lower().strip()
         if mode not in ("paper", "sandbox"):
             return False, "Через UI можно переключаться только между paper и sandbox (live требует .env ALLOW_LIVE_TRADING=true)"
-        if mode == "sandbox" and not self.tinvest_token:
-            return False, "Не задан TINVEST_TOKEN в .env для T-Invest Sandbox"
+        sandbox_tok = settings.effective_sandbox_token or self.tinvest_token
+        if mode == "sandbox" and not sandbox_tok:
+            return False, "Не задан TINVEST_SANDBOX_TOKEN / TINVEST_TOKEN в .env для T-Invest Sandbox"
         if mode == self.trade_mode:
             return True, f"Режим счёта уже: {mode}"
 
@@ -194,26 +208,34 @@ class TradingEngine:
             if isinstance(self.broker, TInvestBroker):
                 self.execution_mode = "market"
                 sync_res = await self.broker.sync_account()
+                if sync_res.get("first_sync") and sync_res.get("equity", 0) > 0:
+                    self.risk.reset_day_baseline(sync_res["equity"])
                 self._log("INFO", f"Переключён счёт на T-Invest Sandbox (кэш={sync_res['cash']:.2f} ₽)")
             else:
                 self._log("INFO", "Переключён счёт на локальный PaperBroker")
             self.broker.record_equity_point()
         return True, f"Режим счёта переключён на {mode}"
 
-    def reset_paper(self) -> None:
-        prev_books = dict(self.broker.orderbooks)
-        self.broker = AsyncPaperBroker(
-            initial_balance=self.broker.initial_balance,
-            commission_rate=self.broker.commission_rate,
-            park_cash_enabled=self.broker.park_cash_enabled,
-            parked_ticker=self.broker.parked_ticker,
-            park_commission_rate=self.broker.park_commission_rate,
-        )
-        self.broker.orderbooks = prev_books
-        self.strategy = STRATEGY_REGISTRY[self.strategy_name]()
-        self.risk.reset_kill_switch()
-        self.broker.record_equity_point()
-        self._log("WARN", "Песочница сброшена к стартовому балансу")
+    async def reset_paper(self) -> bool:
+        if self.trade_mode != "paper":
+            self._log("WARN", f"Сброс reset_paper() запрещён в режиме счёта '{self.trade_mode}'")
+            return False
+        async with self._state_lock:
+            prev_books = dict(self.broker.orderbooks)
+            self.broker = AsyncPaperBroker(
+                initial_balance=self.broker.initial_balance,
+                commission_rate=self.broker.commission_rate,
+                park_cash_enabled=self.broker.park_cash_enabled,
+                parked_ticker=self.broker.parked_ticker,
+                park_commission_rate=self.broker.park_commission_rate,
+            )
+            self.broker.orderbooks = prev_books
+            self.strategy = STRATEGY_REGISTRY[self.strategy_name]()
+            self._warmed_up_strategy = None
+            self.risk.reset_kill_switch()
+            self.broker.record_equity_point()
+            self._log("WARN", "Песочница сброшена к стартовому балансу")
+        return True
 
     async def switch_feed(self, mode: str) -> tuple[bool, str]:
         if mode not in ("mock", "t_invest", "t_invest_global", "bybit"):
@@ -267,9 +289,7 @@ class TradingEngine:
             self.broker.parked_ticker = t_sweep
             cfg.cash_sweep_ticker = t_sweep
         if "cash_sweep_min_rub" in updates and updates["cash_sweep_min_rub"] is not None:
-            val = float(updates["cash_sweep_min_rub"])
-            cfg.cash_sweep_min_rub = val
-            cfg.sweep_min_rub = val
+            cfg.sweep_min_rub = float(updates["cash_sweep_min_rub"])
         self._log(
             "INFO",
             f"Обновлены риск-параметры: SL={cfg.stop_loss_pct}%, TP={cfg.take_profit_pct}%, "
@@ -293,12 +313,14 @@ class TradingEngine:
             "long_only": cfg.long_only,
             "park_idle_cash": self.broker.park_cash_enabled,
             "cash_sweep_ticker": cfg.cash_sweep_ticker,
-            "cash_sweep_min_rub": cfg.cash_sweep_min_rub,
+            "cash_sweep_min_rub": cfg.sweep_min_rub,
         }
 
     async def sync_account(self) -> dict:
         async with self._state_lock:
             res = await self.broker.sync_account()
+            if res.get("first_sync") and res.get("equity", 0) > 0:
+                self.risk.reset_day_baseline(res["equity"])
             cash_flow = float(res.get("cash_flow", 0.0))
             if cash_flow != 0.0:
                 self.risk.adjust_day_start_equity(cash_flow)
@@ -330,8 +352,12 @@ class TradingEngine:
             await self._step_once_locked()
 
     async def _step_once_locked(self) -> None:
-        if isinstance(self.broker, TInvestBroker) and (self._tick_counter == 0 or self._tick_counter % 15 == 0):
+        if isinstance(self.broker, TInvestBroker) and (
+            self.broker.needs_sync or self._tick_counter == 0 or self._tick_counter % 15 == 0
+        ):
             sync_res = await self.broker.sync_account()
+            if sync_res.get("first_sync") and sync_res.get("equity", 0) > 0:
+                self.risk.reset_day_baseline(sync_res["equity"])
             cash_flow = float(sync_res.get("cash_flow", 0.0))
             if cash_flow != 0.0:
                 self.risk.adjust_day_start_equity(cash_flow)
@@ -446,7 +472,7 @@ class TradingEngine:
             )
             if sweep_rub > 0:
                 op_buffer = max(
-                    self.risk.config.cash_sweep_buffer_rub,
+                    self.risk.config.sweep_buffer_rub,
                     max(0.0, self.broker.get_equity()) * (self.risk.config.sweep_buffer_pct / 100.0),
                 )
                 await self.broker.park_idle_cash(
@@ -479,7 +505,44 @@ class TradingEngine:
                 )
             )
 
+    async def warmup_strategy(self) -> int:
+        """Прогревает трендовые стратегии историческими свечами до начала живых сделок."""
+        if self._warmed_up_strategy == self.strategy_name:
+            return 0
+        from src.core.backtester import fetch_bybit_candles, fetch_tinvest_candles
+        from src.core.models import TradeTick
+
+        total_ticks = 0
+        for ticker in self.instruments:
+            candles = []
+            try:
+                if self.feed_mode == "bybit":
+                    candles = await fetch_bybit_candles(ticker=ticker, interval="60", limit=120)
+                elif self.feed_mode in ("t_invest", "t_invest_global") and self.tinvest_token:
+                    candles = await fetch_tinvest_candles(token=self.tinvest_token, ticker=ticker, hours=72)
+            except Exception:
+                candles = []
+            for c in candles:
+                self.strategy.on_trade(
+                    TradeTick(
+                        ticker=ticker,
+                        timestamp=c.timestamp,
+                        price=c.close,
+                        quantity=max(1, c.volume),
+                        is_buy=c.close >= c.open,
+                    )
+                )
+                total_ticks += 1
+        self._warmed_up_strategy = self.strategy_name
+        if total_ticks > 0:
+            self._log("INFO", f"Прогрев стратегии '{self.strategy_name}': загружено {total_ticks} исторических баров")
+        return total_ticks
+
     async def _run_loop(self) -> None:
+        try:
+            await self.warmup_strategy()
+        except Exception as exc:
+            self._log("WARN", f"Прогрев стратегии пропущен: {exc}")
         while self.running:
             try:
                 await self.step_once()

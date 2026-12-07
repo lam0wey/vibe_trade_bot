@@ -198,6 +198,14 @@ class Backtester:
         sweep_map = {c.timestamp.date(): c.close for c in (cash_sweep_candles or [])}
         prev_ts = candles[0].timestamp if candles else None
 
+        def _maybe_sweep(ts: datetime) -> None:
+            if not self.cash_sweep_enabled:
+                return
+            eq = broker.get_equity()
+            if risk.should_sweep(free_rub=broker.cash, equity=eq, reserved_cash=broker.get_reserved_cash(), now=ts) > 0:
+                op_buffer = max(cfg.sweep_buffer_rub, max(0.0, eq) * (cfg.sweep_buffer_pct / 100.0))
+                broker.park_idle_cash(buffer_rub=op_buffer, min_sweep_rub=cfg.sweep_min_rub)
+
         for candle in candles:
             if self.cash_sweep_enabled:
                 if candle.timestamp.date() in sweep_map:
@@ -250,14 +258,12 @@ class Backtester:
                     trade = broker.close_position(candle.ticker, reason=exit_reason)
                     if trade:
                         risk.register_trade_result(candle.ticker, trade.net_pnl, candle.timestamp)
-                if self.cash_sweep_enabled:
-                    broker.park_idle_cash(buffer_rub=cfg.cash_sweep_buffer_rub, min_sweep_rub=cfg.cash_sweep_min_rub)
+                _maybe_sweep(candle.timestamp)
                 continue
 
             signal = strategy.on_orderbook(ob)
             if not signal or (risk.config.long_only and strategy.name != "recommended" and signal.side.value == "SHORT"):
-                if self.cash_sweep_enabled:
-                    broker.park_idle_cash(buffer_rub=cfg.cash_sweep_buffer_rub, min_sweep_rub=cfg.cash_sweep_min_rub)
+                _maybe_sweep(candle.timestamp)
                 continue
 
             equity = broker.get_equity()
@@ -269,8 +275,7 @@ class Backtester:
                 now=candle.timestamp,
             )
             if not allowed:
-                if self.cash_sweep_enabled:
-                    broker.park_idle_cash(buffer_rub=cfg.cash_sweep_buffer_rub, min_sweep_rub=cfg.cash_sweep_min_rub)
+                _maybe_sweep(candle.timestamp)
                 continue
 
             ref_price = ob.best_ask if signal.side.value == "LONG" else ob.best_bid
@@ -288,11 +293,7 @@ class Backtester:
                     take_profit_price=tp,
                 )
 
-            if self.cash_sweep_enabled:
-                broker.park_idle_cash(
-                    buffer_rub=cfg.cash_sweep_buffer_rub,
-                    min_sweep_rub=cfg.cash_sweep_min_rub,
-                )
+            _maybe_sweep(candle.timestamp)
 
         # Закрываем остаточную позицию в конце истории
         for ticker in list(broker.positions.keys()):

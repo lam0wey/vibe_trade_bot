@@ -100,8 +100,9 @@ def create_app(auto_start: bool = True) -> FastAPI:
 
     @app.post("/api/reset")
     async def reset_bot() -> dict:
-        async with engine._state_lock:
-            engine.reset_paper()
+        ok = await engine.reset_paper()
+        if not ok:
+            raise HTTPException(status_code=400, detail="Reset is only allowed in paper trade_mode")
         return {"status": "reset"}
 
     @app.post("/api/strategy")
@@ -112,9 +113,9 @@ def create_app(auto_start: bool = True) -> FastAPI:
 
     @app.post("/api/execution-mode")
     async def switch_execution_mode(payload: ExecutionModePayload) -> dict:
-        if payload.mode not in ("limit", "market"):
-            raise HTTPException(status_code=400, detail="Mode must be 'limit' or 'market'")
-        engine.execution_mode = payload.mode
+        ok, msg = engine.set_execution_mode(payload.mode)
+        if not ok:
+            raise HTTPException(status_code=400, detail=msg)
         return {"execution_mode": engine.execution_mode}
 
     @app.post("/api/feed")

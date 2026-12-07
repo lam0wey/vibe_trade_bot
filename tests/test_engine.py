@@ -43,7 +43,8 @@ async def test_engine_orderbooks_risk_update_and_reset_preserves_quotes():
     updated2 = engine.update_risk_config({"long_only": False})
     assert updated2["long_only"] is False
 
-    engine.reset_paper()
+    ok_reset = await engine.reset_paper()
+    assert ok_reset is True
     snap2 = engine.get_snapshot()
     assert len(snap2["quotes"]) > 0
 

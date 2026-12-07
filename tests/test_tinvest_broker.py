@@ -279,3 +279,97 @@ async def test_pending_limit_order_has_uuid_order_id_and_engine_uses_async_paper
     assert hasattr(engine, "_state_lock")
     await engine.feed.close()
 
+
+@pytest.mark.asyncio
+async def test_tinvest_close_position_creates_closed_trade_without_type_error():
+    def get_status(_body):
+        return 200, {
+            "tradingStatus": "SECURITY_TRADING_STATUS_NORMAL_TRADING",
+            "marketOrderAvailableFlag": True,
+            "limitOrderAvailableFlag": True,
+            "apiTradeAvailableFlag": True,
+        }
+
+    def post_order(body):
+        px = "285" if body["direction"] == "ORDER_DIRECTION_BUY" else "290"
+        return 200, {
+            "orderId": body["orderId"],
+            "executionReportStatus": "EXECUTION_REPORT_STATUS_FILL",
+            "lotsExecuted": body["quantity"],
+            "executedOrderPrice": {"units": px, "nano": 0},
+            "executedCommission": {"units": "1", "nano": 450000000},
+        }
+
+    transport = _make_mock_transport(
+        {
+            "tinkoff.public.invest.api.contract.v1.MarketDataService/GetTradingStatus": get_status,
+            "tinkoff.public.invest.api.contract.v1.SandboxService/PostSandboxOrder": post_order,
+        }
+    )
+    broker = TInvestBroker(token="t.sandbox", trade_mode="sandbox", account_id="sbx-1", instruments=INSTRUMENTS, transport=transport)
+    broker.cash = 50_000.0
+    now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    broker.update_orderbook(OrderBook("SBER", now, [OrderBookLevel(285.0, 100)], [OrderBookLevel(285.0, 100)]))
+
+    pos = await broker.open_position_async("SBER", Side.LONG, lots=1, lot_size=10, strategy="supertrend", reason="entry")
+    assert pos is not None
+    assert "SBER" in broker.positions
+
+    trade = await broker.close_position_async("SBER", reason="take_profit")
+    assert trade is not None
+    assert trade.ticker == "SBER"
+    assert trade.net_pnl > 0
+    assert "SBER" not in broker.positions
+
+
+@pytest.mark.asyncio
+async def test_first_sync_below_initial_balance_resets_kill_switch_baseline():
+    from src.core.engine import TradingEngine
+
+    def get_accounts(_body):
+        return 200, {"accounts": [{"id": "sbx-1", "status": "ACCOUNT_STATUS_OPEN"}]}
+
+    def get_positions(_body):
+        return 200, {"money": [{"currency": "rub", "units": "40000", "nano": 0}], "blocked": [], "securities": []}
+
+    def get_portfolio(_body):
+        return 200, {"totalAmountPortfolio": {"currency": "rub", "units": "40000", "nano": 0}, "positions": []}
+
+    transport = _make_mock_transport(
+        {
+            "tinkoff.public.invest.api.contract.v1.SandboxService/GetSandboxAccounts": get_accounts,
+            "tinkoff.public.invest.api.contract.v1.SandboxService/GetSandboxPositions": get_positions,
+            "tinkoff.public.invest.api.contract.v1.SandboxService/GetSandboxPortfolio": get_portfolio,
+        }
+    )
+    engine = TradingEngine(feed_mode="mock", trade_mode="paper", initial_balance=100_000.0)
+    engine.trade_mode = "sandbox"
+    engine.broker = TInvestBroker(
+        token="t.sandbox", trade_mode="sandbox", initial_balance=100_000.0, instruments=INSTRUMENTS, transport=transport
+    )
+    res = await engine.sync_account()
+    assert res["first_sync"] is True
+    assert engine.broker.initial_balance == pytest.approx(40_000.0)
+
+    now = __import__("datetime").datetime.now(__import__("datetime").timezone.utc)
+    ob = OrderBook("SBER", now, [OrderBookLevel(285.0, 100)], [OrderBookLevel(285.1, 100)])
+    allowed, reason = engine.risk.can_open("SBER", ob, equity=40_000.0, initial_balance=engine.broker.initial_balance, now=now)
+    assert allowed is True, reason
+    assert engine.risk.kill_switch_active is False
+    await engine.feed.close()
+
+
+def test_engine_uses_sandbox_token_over_readonly_token(monkeypatch):
+    from src.config import settings
+    from src.core.engine import TradingEngine
+
+    monkeypatch.setattr(settings, "tinvest_readonly_token", "t.readonly")
+    monkeypatch.setattr(settings, "tinvest_sandbox_token", "t.sandbox_dedicated")
+    monkeypatch.setattr(settings, "tinvest_token", "t.fallback")
+
+    engine = TradingEngine(feed_mode="mock", trade_mode="sandbox")
+    assert isinstance(engine.broker, TInvestBroker)
+    assert engine.broker.token == "t.sandbox_dedicated"
+    assert engine.set_execution_mode("limit")[0] is False
+
+

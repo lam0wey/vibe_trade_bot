@@ -9,8 +9,10 @@ def test_risk_manager_cash_sweep_threshold_and_equivalent():
         RiskConfig(
             cash_sweep_enabled=True,
             cash_sweep_ticker="TMON",
-            cash_sweep_min_rub=1_000.0,
-            cash_sweep_buffer_rub=100.0,
+            sweep_min_rub=1_000.0,
+            sweep_buffer_rub=100.0,
+            sweep_buffer_pct=0.0,
+            sweep_cooldown_sec=0.0,
         )
     )
     assert rm.is_cash_equivalent("TMON") is True
@@ -18,11 +20,11 @@ def test_risk_manager_cash_sweep_threshold_and_equivalent():
     assert rm.is_cash_equivalent("SBER") is False
 
     # Ниже порога (1000 + 100 = 1100): не паркуем
-    assert rm.calculate_sweep_amount(free_cash=1_050.0, reserved_cash=0.0) == 0.0
+    assert rm.should_sweep(free_rub=1_050.0, equity=1_050.0, reserved_cash=0.0) == 0.0
     # С учётом резерва под лимитку (free=3000, reserved=2000, buffer=100 -> 900 < 1000): не паркуем
-    assert rm.calculate_sweep_amount(free_cash=3_000.0, reserved_cash=2_000.0) == 0.0
+    assert rm.should_sweep(free_rub=3_000.0, equity=3_000.0, reserved_cash=2_000.0) == 0.0
     # Достаточно кэша: 5000 - 100 = 4900
-    assert rm.calculate_sweep_amount(free_cash=5_000.0, reserved_cash=0.0) == 4_900.0
+    assert rm.should_sweep(free_rub=5_000.0, equity=5_000.0, reserved_cash=0.0) == 4_900.0
 
 
 def test_backtester_with_cash_sweep_improves_idle_return():

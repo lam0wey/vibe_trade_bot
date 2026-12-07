@@ -75,8 +75,12 @@ class TInvestBroker(BaseBroker):
         self._max_drawdown = 0.0
         self._max_drawdown_pct = 0.0
         self._synced_total_equity: float | None = None
-        self._last_synced_cash: float | None = None
+        self._first_sync_done: bool = False
+        self._pending_cash_flow: float = 0.0
+        self._last_ops_sync_at: datetime | None = None
         self._status_cache: dict[str, tuple[datetime, bool, str]] = {}
+        self.needs_sync: bool = False
+        self.last_order_id: str | None = None
         self.last_error: str | None = None
         self.last_sync_at: datetime | None = None
         self._lock = asyncio.Lock()
@@ -154,7 +158,10 @@ class TInvestBroker(BaseBroker):
             "tinkoff.public.invest.api.contract.v1.SandboxService/SandboxPayIn",
             {"accountId": self.account_id, "amount": {"currency": "rub", **q}},
         )
-        return res is not None
+        if res is not None:
+            self._pending_cash_flow += float(amount_rub)
+            return True
+        return False
 
     async def sync_account(self) -> dict:
         async with self._lock:
@@ -183,10 +190,7 @@ class TInvestBroker(BaseBroker):
                 for b in pos_data.get("blocked", []):
                     if str(b.get("currency", "")).lower() == "rub":
                         rub_blocked += _dec_q(b)
-                prev_cash = self.cash
                 self.cash = max(0.0, float(rub_total - rub_blocked))
-                cash_flow = 0.0 if self._last_synced_cash is None else (self.cash - prev_cash)
-                self._last_synced_cash = self.cash
 
                 new_positions: dict[str, Position] = {}
                 parked_qty = 0.0
@@ -220,8 +224,6 @@ class TInvestBroker(BaseBroker):
                     )
                 self.positions = new_positions
                 self.parked_shares = parked_qty
-            else:
-                cash_flow = 0.0
 
             if pf_data:
                 total_pf = _dec_q(pf_data.get("totalAmountPortfolio"))
@@ -243,9 +245,47 @@ class TInvestBroker(BaseBroker):
                         if ticker == self.parked_ticker and self.parked_avg_price <= 0:
                             self.parked_avg_price = cur_p
 
-            self.last_sync_at = datetime.now(timezone.utc)
+            now = datetime.now(timezone.utc)
+            cash_flow = 0.0
+            if self.trade_mode == "sandbox":
+                cash_flow = self._pending_cash_flow
+                self._pending_cash_flow = 0.0
+            elif self.trade_mode == "live" and self._last_ops_sync_at is not None:
+                ops_data = await self._post(
+                    "tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations",
+                    {
+                        "accountId": acc_id,
+                        "from": self._last_ops_sync_at.isoformat(),
+                        "to": now.isoformat(),
+                        "state": "OPERATION_STATE_EXECUTED",
+                    },
+                )
+                for op in (ops_data or {}).get("operations", []):
+                    op_type = op.get("operationType", "")
+                    if op_type in ("OPERATION_TYPE_INPUT", "OPERATION_TYPE_OUTPUT"):
+                        amt = float(_dec_q(op.get("payment")))
+                        cash_flow += amt if op_type == "OPERATION_TYPE_INPUT" else -abs(amt)
+            self._last_ops_sync_at = now
+
+            first_sync = not self._first_sync_done
+            synced_equity = self.get_equity()
+            if first_sync and synced_equity > 0:
+                self._first_sync_done = True
+                self.initial_balance = synced_equity
+                self._peak_equity = synced_equity
+                self._max_drawdown = 0.0
+                self._max_drawdown_pct = 0.0
+
+            self.last_sync_at = now
+            self.needs_sync = False
             self._update_drawdown()
-            return {"cash": self.cash, "equity": self.get_equity(), "cash_flow": cash_flow, "synced": True}
+            return {
+                "cash": self.cash,
+                "equity": synced_equity,
+                "cash_flow": cash_flow,
+                "first_sync": first_sync,
+                "synced": True,
+            }
 
     async def check_trading_status(self, ticker: str, order_type: str = "MARKET") -> tuple[bool, str]:
         figi = self._resolve_figi(ticker)
@@ -321,7 +361,12 @@ class TInvestBroker(BaseBroker):
             if self.trade_mode == "live"
             else "tinkoff.public.invest.api.contract.v1.SandboxService/PostSandboxOrder"
         )
-        return await self._post(method, payload)
+        res = await self._post(method, payload)
+        if res is None:
+            self.needs_sync = True
+            self.last_order_id = order_id
+            self.last_error = f"{self.last_error or 'Order network/timeout error'} (order_id={order_id})"
+        return res
 
     async def park_idle_cash_async(self, buffer_rub: float = 100.0, min_sweep_rub: float = 1000.0) -> int:
         if not self.park_cash_enabled:
@@ -492,7 +537,6 @@ class TInvestBroker(BaseBroker):
             ticker=pos.ticker,
             side=pos.side,
             lots=pos.lots,
-            lot_size=pos.lot_size,
             shares=pos.shares,
             entry_price=pos.entry_price,
             exit_price=exit_price,

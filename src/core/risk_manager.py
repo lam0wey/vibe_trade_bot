@@ -22,9 +22,8 @@ class RiskConfig:
     long_only: bool = True
     cash_sweep_enabled: bool = True
     cash_sweep_ticker: str = "TMON"
-    cash_sweep_min_rub: float = 1000.0
-    cash_sweep_buffer_rub: float = 100.0
     sweep_min_rub: float = 5000.0
+    sweep_buffer_rub: float = 100.0
     sweep_buffer_pct: float = 15.0
     sweep_cooldown_sec: float = 600.0
 
@@ -62,12 +61,19 @@ class RiskManager:
             elapsed = (current_time - self._last_sweep_time).total_seconds()
             if elapsed < self.config.sweep_cooldown_sec:
                 return 0.0
-        op_buffer = max(self.config.cash_sweep_buffer_rub, max(0.0, equity) * (self.config.sweep_buffer_pct / 100.0))
+        op_buffer = max(self.config.sweep_buffer_rub, max(0.0, equity) * (self.config.sweep_buffer_pct / 100.0))
         sweepable = free_rub - reserved_cash - op_buffer
         if sweepable < self.config.sweep_min_rub:
             return 0.0
         self._last_sweep_time = current_time
         return sweepable
+
+    def reset_day_baseline(self, equity: float, now: datetime | None = None) -> None:
+        """Синхронизирует базу дневного убытка с реальным балансом счёта при первом sync_account."""
+        current_time = now or datetime.now(timezone.utc)
+        self._current_day = current_time.date()
+        self._day_start_equity = max(0.0, equity)
+        self.kill_switch_active = False
 
     def reset_kill_switch(self) -> None:
         self.kill_switch_active = False
@@ -128,14 +134,6 @@ class RiskManager:
 
     def is_cash_equivalent(self, ticker: str) -> bool:
         return ticker.upper() in self.CASH_EQUIVALENTS
-
-    def calculate_sweep_amount(self, free_cash: float, reserved_cash: float = 0.0) -> float:
-        if not self.config.cash_sweep_enabled:
-            return 0.0
-        sweepable = free_cash - reserved_cash - self.config.cash_sweep_buffer_rub
-        if sweepable < self.config.cash_sweep_min_rub:
-            return 0.0
-        return sweepable
 
     def calculate_lots(self, equity: float, price: float, lot_size: int) -> int:
         if equity <= 0 or price <= 0 or lot_size <= 0:
