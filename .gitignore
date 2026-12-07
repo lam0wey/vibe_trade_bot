@@ -1,0 +1,22 @@
+# Secrets & environment
+.env
+.env.local
+*.key
+*.pem.bak
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

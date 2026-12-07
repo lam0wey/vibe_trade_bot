@@ -1,0 +1,943 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MOEX Paper Scalper — Trading Terminal</title>
+  <style>
+    :root {
+      --bg: #000000;
+      --bg-elevated: #0a0a0a;
+      --card: #0c0c0c;
+      --card-hover: #161616;
+      --border: #222222;
+      --border-strong: #3a3a3a;
+      --text: #f5f5f5;
+      --muted: #999999;
+      --dim: #666666;
+      --green: #00c076;
+      --green-bg: rgba(0, 192, 118, 0.12);
+      --red: #f6465d;
+      --red-bg: rgba(246, 70, 93, 0.12);
+      --blue: #e5e5e5;
+      --blue-bg: #1c1c1c;
+      --amber: #e5a00d;
+      --amber-bg: rgba(229, 160, 13, 0.12);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.4;
+      min-height: 100vh;
+    }
+    .app-shell { max-width: 1560px; margin: 0 auto; padding: 12px 16px 24px; }
+
+    /* Top Command Bar */
+    .topbar {
+      position: sticky; top: 0; z-index: 30;
+      background: #000000;
+      border-bottom: 1px solid var(--border);
+      padding: 10px 16px; margin: -12px -16px 12px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .brand-logo {
+      width: 26px; height: 26px; border-radius: 2px;
+      background: #141414; border: 1px solid var(--border-strong);
+      display: grid; place-items: center; font-weight: 700; font-size: 13px; color: #ffffff;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    h1 { font-size: 15px; font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; color: #ffffff; }
+    .badge {
+      padding: 3px 8px; border-radius: 2px; font-size: 11px; font-weight: 600;
+      background: var(--green-bg); color: var(--green); border: 1px solid rgba(0, 192, 118, 0.35);
+      display: inline-flex; align-items: center; gap: 5px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    .badge.warn { background: var(--amber-bg); color: var(--amber); border-color: rgba(229, 160, 13, 0.35); }
+    .badge.blue { background: #141414; color: #d4d4d4; border-color: #333333; }
+    .badge.danger { background: var(--red-bg); color: var(--red); border-color: rgba(246, 70, 93, 0.4); }
+    .dot { width: 6px; height: 6px; border-radius: 0; background: currentColor; }
+
+    .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    select, input, button {
+      background: #0a0a0a; color: var(--text); border: 1px solid var(--border);
+      padding: 6px 10px; border-radius: 2px; font-size: 12px; outline: none;
+    }
+    select:hover, input:hover, button:hover { border-color: var(--border-strong); background: #141414; }
+    select:focus, input:focus { border-color: #ffffff; }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: #ffffff; border-color: #ffffff; color: #000000; font-weight: 700; }
+    button.primary:hover { background: #d4d4d4; border-color: #d4d4d4; }
+    button.success { background: var(--green-bg); border-color: rgba(0, 192, 118, 0.45); color: var(--green); font-weight: 600; }
+    button.danger { background: var(--red-bg); border-color: rgba(246, 70, 93, 0.4); color: var(--red); font-weight: 600; }
+    button.sm { padding: 3px 7px; font-size: 11px; border-radius: 2px; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    /* KPI Strip */
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+      gap: 8px; margin-bottom: 12px;
+    }
+    .kpi-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 2px; padding: 10px 12px;
+    }
+    .kpi-label { font-size: 10.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 4px; }
+    .kpi-val { font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .kpi-sub { font-size: 11px; color: var(--dim); margin-top: 2px; font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    .pos { color: var(--green); }
+    .neg { color: var(--red); }
+
+    /* Tabs */
+    .tabs {
+      display: flex; gap: 4px; border-bottom: 1px solid var(--border); margin-bottom: 12px; overflow-x: auto;
+    }
+    .tab-btn {
+      background: transparent; border: none; border-bottom: 2px solid transparent;
+      border-radius: 0; padding: 8px 14px; color: var(--muted); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .tab-btn:hover { color: var(--text); background: transparent; }
+    .tab-btn.active { color: #ffffff; border-bottom-color: #ffffff; }
+    .tab-pane { display: none; }
+    .tab-pane.active { display: block; }
+
+    /* Cards & Grids */
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 2px; padding: 12px;
+    }
+    .card-header {
+      display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; flex-wrap: wrap;
+    }
+    .card-title { font-size: 11.5px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+
+    .terminal-grid { display: grid; grid-template-columns: 1.55fr 1fr; gap: 10px; margin-bottom: 10px; }
+    .split-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+    @media (max-width: 1100px) {
+      .terminal-grid, .split-grid { grid-template-columns: 1fr; }
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--dim); font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+    tr.clickable { cursor: pointer; }
+    tr.clickable:hover { background: var(--card-hover); }
+    tr.selected-row { background: #1a1a1a; }
+
+    /* Equity Chart */
+    .chart-wrap { position: relative; width: 100%; height: 260px; }
+    .chart-box { width: 100%; height: 260px; display: block; }
+    .chart-tooltip {
+      position: absolute; display: none; pointer-events: none; z-index: 20;
+      background: #0a0a0a; border: 1px solid var(--border-strong); border-radius: 2px;
+      padding: 8px 10px; font-size: 11.5px; color: var(--text); min-width: 210px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    /* Order Book Depth */
+    .ob-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 11.5px; }
+    .ob-rows { display: flex; flex-direction: column; gap: 2px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+    .ob-row {
+      position: relative; display: grid; grid-template-columns: 1fr 1fr; padding: 3px 8px; border-radius: 1px; overflow: hidden;
+    }
+    .ob-row span { position: relative; z-index: 2; }
+    .ob-row .ob-qty { text-align: right; color: var(--text); }
+    .ob-bar { position: absolute; top: 0; bottom: 0; right: 0; z-index: 1; transition: width 0.15s; }
+    .ob-ask .ob-price { color: var(--red); }
+    .ob-ask .ob-bar { background: rgba(246, 70, 93, 0.14); }
+    .ob-bid .ob-price { color: var(--green); }
+    .ob-bid .ob-bar { background: rgba(0, 192, 118, 0.14); }
+    .ob-spread-bar {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 4px 8px; margin: 4px 0; border-radius: 1px;
+      background: #050505; border: 1px solid var(--border); font-size: 11px; color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    /* Logs */
+    .logs {
+      max-height: 230px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 11.5px;
+    }
+    .log-row { padding: 4px 0; border-bottom: 1px solid #141414; }
+    .log-ts { color: var(--dim); margin-right: 6px; }
+    .lvl-TRADE { color: var(--green); font-weight: 700; }
+    .lvl-WARN { color: var(--amber); font-weight: 700; }
+    .lvl-ERROR { color: var(--red); font-weight: 700; }
+    .lvl-INFO { color: #d4d4d4; font-weight: 700; }
+
+    /* Forms */
+    .form-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;
+    }
+    .field { display: flex; flex-direction: column; gap: 4px; }
+    .field label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+    .toast {
+      position: fixed; bottom: 16px; right: 16px; z-index: 50;
+      background: #0a0a0a; border: 1px solid #ffffff; color: var(--text);
+      padding: 8px 12px; border-radius: 2px; font-size: 12px; display: none;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+  </style>
+</head>
+<body>
+  <div class="app-shell">
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-logo">M</div>
+        <h1>MOEX Paper Scalper</h1>
+        <span class="badge"><span class="dot"></span>PAPER ONLY • 0 РЕАЛЬНЫХ ОРДЕРОВ</span>
+        <span id="wsBadge" class="badge blue">WS: CONNECTING</span>
+        <span id="killBadge" class="badge danger" style="display:none;">KILL-SWITCH ACTIVE</span>
+      </div>
+      <div class="controls">
+        <select id="feedSelect" onchange="changeFeed(this.value)" title="Источник рыночных данных">
+          <option value="mock">Фид: Mock (Симулятор)</option>
+          <option value="t_invest" id="optTInvest">Фид: T-Invest (Акции РФ)</option>
+          <option value="t_invest_global" id="optTInvestGlobal">Фид: T-Invest (FORTS + US Neo)</option>
+          <option value="bybit">Фид: Bybit Crypto (Public)</option>
+        </select>
+        <select id="strategySelect" onchange="changeStrategy(this.value)">
+          <option value="recommended">Рекомендуемые (Авто для каждой бумаги)</option>
+          <option value="supertrend">SuperTrend 1D (14, 1.2) — Лучшая за 5 лет</option>
+          <option value="dual_ema">Dual EMA 1D (12/35) — Лучшая для Crypto</option>
+          <option value="adaptive">Adaptive ER (Тренд + Боковик)</option>
+          <option value="auto">Auto-Router (Консенсус)</option>
+          <option value="imbalance">Стаканный дисбаланс</option>
+          <option value="impulse_vwap">Импульс / VWAP</option>
+          <option value="mean_reversion">Возврат к среднему (RSI)</option>
+        </select>
+        <select id="execSelect" onchange="changeExecMode(this.value)">
+          <option value="limit">Ордера: Лимитные</option>
+          <option value="market">Ордера: Рыночные</option>
+        </select>
+        <select id="longOnlySelect" onchange="changeLongOnly(this.value)">
+          <option value="true">Режим: Только LONG</option>
+          <option value="false">Режим: LONG + SHORT</option>
+        </select>
+        <button id="toggleBtn" class="primary" onclick="toggleBot()">Запуск</button>
+        <button class="danger" onclick="resetBot()">Сброс</button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Капитал (Equity)</div>
+        <div id="kpiEquity" class="kpi-val">—</div>
+        <div id="kpiCash" class="kpi-sub">Кэш: —</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Чистый PnL (Net)</div>
+        <div id="kpiNetPnl" class="kpi-val">—</div>
+        <div id="kpiGross" class="kpi-sub">Gross: —</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Нереализ. PnL</div>
+        <div id="kpiUpnl" class="kpi-val">—</div>
+        <div id="kpiOpenCount" class="kpi-sub">Позиций: 0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Комиссии</div>
+        <div id="kpiComm" class="kpi-val">—</div>
+        <div id="kpiCommRate" class="kpi-sub">Ставка: —</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Сделки / Winrate</div>
+        <div id="kpiWinrate" class="kpi-val">—</div>
+        <div id="kpiWL" class="kpi-sub">W/L: 0 / 0</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Profit Factor / DD</div>
+        <div id="kpiPf" class="kpi-val">—</div>
+        <div id="kpiMaxDd" class="kpi-sub">Max DD: —</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Ср. длительность</div>
+        <div id="kpiAvgDur" class="kpi-val">—</div>
+        <div id="kpiAvgPnl" class="kpi-sub">Ср. трейд: —</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Лучший / Худший</div>
+        <div id="kpiBestWorst" class="kpi-val">—</div>
+        <div class="kpi-sub">По закрытым</div>
+      </div>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('live', this)">Live Terminal</button>
+      <button class="tab-btn" onclick="switchTab('analytics', this)">Аналитика</button>
+      <button class="tab-btn" onclick="switchTab('backtest', this)">Backtest Lab</button>
+      <button class="tab-btn" onclick="switchTab('risk', this)">Риск и Настройки</button>
+    </div>
+
+    <!-- TAB 1: LIVE TERMINAL -->
+    <div id="tab-live" class="tab-pane active">
+      <div class="terminal-grid">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Кривая доходности (Equity Curve) — наведите на точку для деталей</span>
+            <span id="equityDeltaBadge" class="badge blue">0.00%</span>
+          </div>
+          <div class="chart-wrap" id="equityWrap">
+            <svg id="equityChart" class="chart-box" viewBox="0 0 680 260" preserveAspectRatio="none"></svg>
+            <div id="equityTooltip" class="chart-tooltip"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Котировки и Живой Стакан</span>
+            <select id="obTickerSelect" onchange="selectedTicker = this.value; renderOrderBook();">
+              <option value="SBER">SBER</option>
+              <option value="GAZP">GAZP</option>
+              <option value="LKOH">LKOH</option>
+              <option value="T">T</option>
+              <option value="YDEX">YDEX</option>
+            </select>
+          </div>
+          <div class="table-wrap" style="margin-bottom: 10px;">
+            <table>
+              <thead><tr><th>Тикер</th><th>Bid</th><th>Ask</th><th>Спред</th><th>Дисб.</th></tr></thead>
+              <tbody id="quotesBody"></tbody>
+            </table>
+          </div>
+          <div id="orderbookBox">
+            <div class="ob-header">
+              <span>Стакан <b id="obTickerTitle">SBER</b></span>
+              <span id="obImbLabel" style="color:var(--muted)">—</span>
+            </div>
+            <div id="obAsks" class="ob-rows"></div>
+            <div id="obSpread" class="ob-spread-bar"><span>Спред: —</span><span>Mid: —</span></div>
+            <div id="obBids" class="ob-rows"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Открытые позиции и отложенные ордера</span>
+          </div>
+          <div class="table-wrap" style="margin-bottom: 10px;">
+            <table>
+              <thead><tr><th>Тикер</th><th>Сторона</th><th>Лоты</th><th>Вход</th><th>Тек.</th><th>SL / TP</th><th>uPnL</th><th></th></tr></thead>
+              <tbody id="posBody"></tbody>
+            </table>
+          </div>
+          <div class="card-title" style="margin: 8px 0 6px; font-size:11.5px;">Отложенные лимитные ордера</div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Тикер</th><th>Сторона</th><th>Лоты</th><th>Лимит</th><th>Стратегия</th><th></th></tr></thead>
+              <tbody id="pendingBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Журнал событий движка</span>
+          </div>
+          <div id="logsBox" class="logs"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">История закрытых сделок (последние 50)</span>
+          <div style="display:flex; gap:8px;">
+            <button class="sm" onclick="window.location.href='/api/export/trades.csv'">Экспорт CSV</button>
+            <button class="sm" onclick="window.location.href='/api/export/trades.json'">Экспорт JSON</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Время</th><th>Тикер</th><th>Сторона</th><th>Лоты</th><th>Вход</th><th>Выход</th><th>Длит.</th><th>Комиссия</th><th>Net PnL</th><th>Стратегия</th><th>Причина</th></tr>
+            </thead>
+            <tbody id="tradesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: ANALYTICS -->
+    <div id="tab-analytics" class="tab-pane">
+      <div class="split-grid">
+        <div class="card">
+          <div class="card-header"><span class="card-title">Результаты по тикерам</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Тикер</th><th>Сделок</th><th>Побед</th><th>Winrate</th><th>Комиссия</th><th>Net PnL</th></tr></thead>
+              <tbody id="analyticsTickerBody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-header"><span class="card-title">Результаты по стратегиям</span></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Стратегия</th><th>Сделок</th><th>Побед</th><th>Winrate</th><th>Комиссия</th><th>Net PnL</th></tr></thead>
+              <tbody id="analyticsStratBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: BACKTEST LAB -->
+    <div id="tab-backtest" class="tab-pane">
+      <div class="card" style="margin-bottom: 12px;">
+        <div class="card-header">
+          <span class="card-title">Лаборатория исторического бэктеста</span>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="btTicker">
+              <option value="SBER">SBER (Сбербанк)</option>
+              <option value="GAZP">GAZP (Газпром)</option>
+              <option value="LKOH">LKOH (ЛУКОЙЛ)</option>
+              <option value="T">T (Т-Технологии)</option>
+              <option value="YDEX">YDEX (Яндекс)</option>
+              <option value="GAZPF">GAZPF (Вечный Газпром)</option>
+              <option value="CNYRUBF">CNYRUBF (Вечный Юань)</option>
+              <option value="IMOEXF">IMOEXF (Вечный Индекс Мосбиржи)</option>
+              <option value="SFZ6">SFZ6 (S&P 500 SPYF)</option>
+              <option value="NVDAperpA">NVDAperpA (Neo NVIDIA)</option>
+              <option value="GOOGLperpA">GOOGLperpA (Neo Alphabet)</option>
+              <option value="AAPLperpA">AAPLperpA (Neo Apple)</option>
+              <option value="BTCUSDT">BTCUSDT (Bitcoin)</option>
+              <option value="ETHUSDT">ETHUSDT (Ethereum)</option>
+              <option value="SOLUSDT">SOLUSDT (Solana)</option>
+              <option value="DOGEUSDT">DOGEUSDT (Dogecoin)</option>
+              <option value="XRPUSDT">XRPUSDT (Ripple)</option>
+            </select>
+            <select id="btStrategy">
+              <option value="auto">Auto-Router</option>
+              <option value="imbalance">Imbalance</option>
+              <option value="impulse_vwap" selected>Impulse / VWAP</option>
+              <option value="mean_reversion">Mean Reversion (RSI)</option>
+            </select>
+            <select id="btHours">
+              <option value="6">6 часов</option>
+              <option value="12">12 часов</option>
+              <option value="24" selected>24 часа</option>
+              <option value="48">48 часов</option>
+              <option value="72">72 часа</option>
+            </select>
+            <button class="primary" onclick="runSingleBacktest()">Запустить бэктест</button>
+            <button class="success" onclick="compareBacktests()">Сравнить все стратегии</button>
+          </div>
+        </div>
+        <div id="btSummary" style="font-size:13px; color:var(--muted);">Выберите тикер и параметры для запуска бэктеста (использует текущие риск-настройки).</div>
+      </div>
+
+      <div id="btCompareCard" class="card" style="display:none; margin-bottom:12px;">
+        <div class="card-header"><span class="card-title">Сравнение стратегий (<span id="btCompareMeta"></span>)</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Стратегия</th><th>Сделок</th><th>Winrate</th><th>Profit Factor</th><th>Max DD</th><th>Комиссия</th><th>Net PnL</th></tr></thead>
+            <tbody id="btCompareBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="btTradesCard" class="card" style="display:none;">
+        <div class="card-header"><span class="card-title">Последние сделки бэктеста</span></div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Тикер</th><th>Сторона</th><th>Вход</th><th>Выход</th><th>Комиссия</th><th>Net PnL</th><th>Причина</th></tr></thead>
+            <tbody id="btTradesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 4: RISK & SETTINGS -->
+    <div id="tab-risk" class="tab-pane">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Риск-менеджмент и параметры исполнения (Live-обновление)</span>
+          <div style="display:flex; gap:8px;">
+            <button onclick="fillRiskForm(true)">Синхронизировать</button>
+            <button class="primary" onclick="saveRiskConfig()">Применить настройки</button>
+          </div>
+        </div>
+        <div class="form-grid">
+          <div class="field"><label>Stop Loss (%)</label><input id="rk_stop_loss_pct" type="number" step="0.01" min="0.02" max="20" /></div>
+          <div class="field"><label>Take Profit (%)</label><input id="rk_take_profit_pct" type="number" step="0.01" min="0.02" max="50" /></div>
+          <div class="field"><label>Trailing Activation (%)</label><input id="rk_trailing_activation_pct" type="number" step="0.01" min="0" max="20" /></div>
+          <div class="field"><label>Trailing Distance (%)</label><input id="rk_trailing_distance_pct" type="number" step="0.01" min="0" max="10" /></div>
+          <div class="field"><label>Макс. размер позиции (%)</label><input id="rk_max_position_pct" type="number" step="1" min="1" max="100" /></div>
+          <div class="field"><label>Макс. спред (%)</label><input id="rk_max_spread_pct" type="number" step="0.01" min="0.01" max="5" /></div>
+          <div class="field"><label>Лимит дневного убытка (%)</label><input id="rk_max_daily_loss_pct" type="number" step="0.1" min="0.1" max="50" /></div>
+          <div class="field"><label>Cooldown после убытка (сек)</label><input id="rk_cooldown_seconds" type="number" step="1" min="0" max="600" /></div>
+          <div class="field"><label>Макс. удержание (сек)</label><input id="rk_max_hold_seconds" type="number" step="5" min="5" max="3600" /></div>
+          <div class="field"><label>Комиссия брокера (%)</label><input id="rk_commission_pct" type="number" step="0.005" min="0" max="5" /></div>
+          <div class="field"><label>Парковка кэша в TMON</label><select id="rk_park_idle_cash"><option value="true">Включена (TMON 0% ком.)</option><option value="false">Выключена (0% годовых)</option></select></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let isRunning = false;
+    let selectedTicker = 'SBER';
+    let lastSnapshot = null;
+    let lastChartPoints = [];
+    let riskFormInitialized = false;
+
+    const fmt = (n) => Number(n ?? 0).toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    function showToast(msg, isErr = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.borderColor = isErr ? 'var(--red)' : 'var(--blue)';
+      el.style.display = 'block';
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3000);
+    }
+
+    function switchTab(name, btn) {
+      document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + name).classList.add('active');
+      if (btn) btn.classList.add('active');
+    }
+
+    async function apiPost(url, body = null) {
+      const opts = { method: 'POST' };
+      if (body !== null) {
+        opts.headers = { 'Content-Type': 'application/json' };
+        opts.body = JSON.stringify(body);
+      }
+      const resp = await fetch(url, opts);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showToast(data.detail || 'Ошибка запроса', true);
+        return null;
+      }
+      return data;
+    }
+
+    async function toggleBot() {
+      await apiPost(isRunning ? '/api/stop' : '/api/start');
+    }
+    async function resetBot() {
+      await apiPost('/api/reset');
+      showToast('Песочница сброшена');
+    }
+    async function changeStrategy(val) {
+      const res = await apiPost('/api/strategy', { strategy: val });
+      if (res) showToast(`Стратегия: ${val}`);
+    }
+    async function changeExecMode(val) {
+      const res = await apiPost('/api/execution-mode', { mode: val });
+      if (res) showToast(`Режим ордеров: ${val}`);
+    }
+    async function changeLongOnly(val) {
+      const isLongOnly = val === 'true';
+      const res = await apiPost('/api/risk', { long_only: isLongOnly });
+      if (res) showToast(isLongOnly ? 'Режим: Только LONG (без шортов)' : 'Режим: LONG + SHORT');
+    }
+    async function changeFeed(val) {
+      const res = await apiPost('/api/feed', { mode: val });
+      if (res) showToast(res.message || `Фид: ${val}`);
+      else if (lastSnapshot) document.getElementById('feedSelect').value = lastSnapshot.feed_mode;
+    }
+    async function closePos(ticker) {
+      const res = await apiPost(`/api/positions/${encodeURIComponent(ticker)}/close`);
+      if (res) showToast(`Позиция ${ticker} закрыта (${res.net_pnl >= 0 ? '+' : ''}${fmt(res.net_pnl)} ₽)`);
+    }
+    async function cancelOrder(ticker) {
+      const res = await apiPost(`/api/orders/${encodeURIComponent(ticker)}/cancel`);
+      if (res) showToast(`Ордер ${ticker} отменён`);
+    }
+
+    function fillRiskForm(force = false) {
+      if (!lastSnapshot || !lastSnapshot.risk_config) return;
+      if (riskFormInitialized && !force) return;
+      const rc = lastSnapshot.risk_config;
+      document.getElementById('rk_stop_loss_pct').value = rc.stop_loss_pct;
+      document.getElementById('rk_take_profit_pct').value = rc.take_profit_pct;
+      document.getElementById('rk_trailing_activation_pct').value = rc.trailing_activation_pct;
+      document.getElementById('rk_trailing_distance_pct').value = rc.trailing_distance_pct;
+      document.getElementById('rk_max_position_pct').value = rc.max_position_pct;
+      document.getElementById('rk_max_spread_pct').value = rc.max_spread_pct;
+      document.getElementById('rk_max_daily_loss_pct').value = rc.max_daily_loss_pct;
+      document.getElementById('rk_cooldown_seconds').value = rc.cooldown_seconds;
+      document.getElementById('rk_max_hold_seconds').value = rc.max_hold_seconds;
+      document.getElementById('rk_commission_pct').value = (rc.commission_rate * 100).toFixed(3);
+      if (rc.park_idle_cash !== undefined) {
+        document.getElementById('rk_park_idle_cash').value = String(rc.park_idle_cash);
+      }
+      riskFormInitialized = true;
+    }
+
+    async function saveRiskConfig() {
+      const payload = {
+        stop_loss_pct: parseFloat(document.getElementById('rk_stop_loss_pct').value),
+        take_profit_pct: parseFloat(document.getElementById('rk_take_profit_pct').value),
+        trailing_activation_pct: parseFloat(document.getElementById('rk_trailing_activation_pct').value),
+        trailing_distance_pct: parseFloat(document.getElementById('rk_trailing_distance_pct').value),
+        max_position_pct: parseFloat(document.getElementById('rk_max_position_pct').value),
+        max_spread_pct: parseFloat(document.getElementById('rk_max_spread_pct').value),
+        max_daily_loss_pct: parseFloat(document.getElementById('rk_max_daily_loss_pct').value),
+        cooldown_seconds: parseFloat(document.getElementById('rk_cooldown_seconds').value),
+        max_hold_seconds: parseFloat(document.getElementById('rk_max_hold_seconds').value),
+        commission_rate: parseFloat(document.getElementById('rk_commission_pct').value) / 100.0,
+        park_idle_cash: document.getElementById('rk_park_idle_cash').value === 'true',
+      };
+      const res = await apiPost('/api/risk', payload);
+      if (res) showToast('Риск-параметры обновлены');
+    }
+
+    async function runSingleBacktest() {
+      const ticker = document.getElementById('btTicker').value;
+      const strategy = document.getElementById('btStrategy').value;
+      const hours = parseInt(document.getElementById('btHours').value, 10);
+      document.getElementById('btSummary').textContent = 'Загрузка свечей и расчёт...';
+      const d = await apiPost('/api/backtest', { ticker, strategy, hours });
+      if (!d) return;
+      const s = d.stats;
+      document.getElementById('btSummary').innerHTML =
+        `<b>${esc(d.ticker)}</b> • ${esc(d.strategy)} • ${d.candles_processed} свечей (${esc(d.source)})<br/>` +
+        `Net PnL: <b class="${s.net_pnl >= 0 ? 'pos' : 'neg'}">${s.net_pnl >= 0 ? '+' : ''}${fmt(s.net_pnl)} ₽</b> | ` +
+        `Сделок: <b>${s.total_trades}</b> | Winrate: <b>${s.winrate}%</b> | ` +
+        `PF: <b>${s.profit_factor}</b> | Комиссия: <b>${fmt(s.total_commission)} ₽</b> | Max DD: <b>-${s.max_drawdown_pct}%</b>`;
+
+      const tradesCard = document.getElementById('btTradesCard');
+      tradesCard.style.display = 'block';
+      document.getElementById('btTradesBody').innerHTML = (d.recent_trades || []).length
+        ? d.recent_trades.map(t => `
+            <tr>
+              <td><b>${esc(t.ticker)}</b></td>
+              <td class="${t.side === 'LONG' ? 'pos' : 'neg'}">${esc(t.side)}</td>
+              <td>${fmt(t.entry_price)}</td>
+              <td>${fmt(t.exit_price)}</td>
+              <td>${fmt(t.commission)} ₽</td>
+              <td class="${t.net_pnl >= 0 ? 'pos' : 'neg'}">${t.net_pnl >= 0 ? '+' : ''}${fmt(t.net_pnl)} ₽</td>
+              <td>${esc(t.exit_reason)}</td>
+            </tr>`).join('')
+        : '<tr><td colspan="7" style="color:var(--dim)">Сделок в бэктесте нет</td></tr>';
+    }
+
+    async function compareBacktests() {
+      const ticker = document.getElementById('btTicker').value;
+      const hours = parseInt(document.getElementById('btHours').value, 10);
+      const d = await apiPost('/api/backtest/compare', { ticker, hours });
+      if (!d) return;
+      document.getElementById('btCompareCard').style.display = 'block';
+      document.getElementById('btCompareMeta').textContent = `${d.ticker} • ${d.candles_processed} свечей (${d.source})`;
+      document.getElementById('btCompareBody').innerHTML = d.comparison.map(r => `
+        <tr>
+          <td><b>${esc(r.strategy)}</b></td>
+          <td>${r.total_trades}</td>
+          <td>${r.winrate}%</td>
+          <td>${r.profit_factor}</td>
+          <td>-${r.max_drawdown_pct}%</td>
+          <td>${fmt(r.total_commission)} ₽</td>
+          <td class="${r.net_pnl >= 0 ? 'pos' : 'neg'}"><b>${r.net_pnl >= 0 ? '+' : ''}${fmt(r.net_pnl)} ₽</b></td>
+        </tr>`).join('');
+    }
+
+    function renderChart(points) {
+      lastChartPoints = points || [];
+      const svg = document.getElementById('equityChart');
+      if (!points || points.length < 2) {
+        svg.innerHTML = '<text x="20" y="130" fill="#94a3b8" font-size="13">Ожидание рыночных данных...</text>';
+        return;
+      }
+      const vals = points.map(p => p.equity);
+      const min = Math.min(...vals);
+      const max = Math.max(...vals);
+      const span = max - min || 1;
+      const w = 680, h = 260, padX = 14, padTop = 18, padBot = 24;
+      const plotH = h - padTop - padBot;
+
+      const xy = points.map((p, i) => {
+        const x = padX + (i / (points.length - 1)) * (w - padX * 2);
+        const y = padTop + plotH - ((p.equity - min) / span) * plotH;
+        return { x, y, p };
+      });
+
+      const coords = xy.map(pt => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(' ');
+      const areaCoords = `${xy[0].x.toFixed(1)},${h - padBot} ${coords} ${xy[xy.length - 1].x.toFixed(1)},${h - padBot}`;
+      const isUp = vals[vals.length - 1] >= vals[0];
+      const color = isUp ? '#00c076' : '#f6465d';
+      const deltaPct = vals[0] > 0 ? (((vals[vals.length - 1] - vals[0]) / vals[0]) * 100) : 0;
+      const deltaBadge = document.getElementById('equityDeltaBadge');
+      deltaBadge.textContent = `${deltaPct >= 0 ? '+' : ''}${deltaPct.toFixed(2)}%`;
+      deltaBadge.className = `badge ${deltaPct >= 0 ? '' : 'danger'}`;
+
+      const grid = [0.25, 0.5, 0.75].map(f => {
+        const gy = padTop + plotH * f;
+        return `<line x1="${padX}" y1="${gy.toFixed(1)}" x2="${w - padX}" y2="${gy.toFixed(1)}" stroke="#1a1a1a" stroke-width="1" />`;
+      }).join('');
+
+      const markers = xy
+        .filter(pt => pt.p.pnl !== null && pt.p.pnl !== undefined)
+        .map(pt => {
+          const fill = pt.p.pnl >= 0 ? '#00c076' : '#f6465d';
+          return `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.5" fill="${fill}" stroke="#000000" stroke-width="1.2" />`;
+        }).join('');
+
+      const tStart = points[0].time_str || '';
+      const tEnd = points[points.length - 1].time_str || '';
+      const labels = `
+        <text x="${padX}" y="${h - 6}" fill="#666666" font-size="11" font-family="monospace">${esc(tStart)}</text>
+        <text x="${w - padX}" y="${h - 6}" fill="#666666" font-size="11" font-family="monospace" text-anchor="end">${esc(tEnd)}</text>
+        <text x="${padX}" y="12" fill="#666666" font-size="10.5" font-family="monospace">MAX: ${fmt(max)} ₽ | MIN: ${fmt(min)} ₽</text>
+      `;
+
+      svg.innerHTML = `
+        ${grid}
+        ${labels}
+        <polyline fill="none" stroke="${color}" stroke-width="2" points="${coords}" />
+        ${markers}
+        <line id="hoverLine" x1="0" y1="${padTop}" x2="0" y2="${h - padBot}" stroke="#525252" stroke-dasharray="2,2" visibility="hidden" />
+      `;
+    }
+
+    (function initChartHover() {
+      const wrap = document.getElementById('equityWrap');
+      const svg = document.getElementById('equityChart');
+      const tip = document.getElementById('equityTooltip');
+      wrap.addEventListener('mousemove', (e) => {
+        if (!lastChartPoints || lastChartPoints.length < 2) return;
+        const rect = svg.getBoundingClientRect();
+        const relX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        const idx = Math.round(relX * (lastChartPoints.length - 1));
+        const pt = lastChartPoints[idx];
+        if (!pt) return;
+
+        const hoverLine = document.getElementById('hoverLine');
+        if (hoverLine) {
+          const svgX = 14 + (idx / (lastChartPoints.length - 1)) * (680 - 28);
+          hoverLine.setAttribute('x1', svgX.toFixed(1));
+          hoverLine.setAttribute('x2', svgX.toFixed(1));
+          hoverLine.setAttribute('visibility', 'visible');
+        }
+
+        let html = `<div><b>Время:</b> ${esc(pt.time_str || pt.ts)}</div>`;
+        html += `<div><b>Капитал:</b> ${fmt(pt.equity)} ₽</div>`;
+        if (pt.pnl !== null && pt.pnl !== undefined) {
+          const cls = pt.pnl >= 0 ? 'pos' : 'neg';
+          const sign = pt.pnl >= 0 ? '+' : '';
+          html += `<div><b>Профит:</b> <span class="${cls}">${sign}${fmt(pt.pnl)} ₽</span></div>`;
+          html += `<div><b>Сделка:</b> ${esc(pt.ticker || '')} ${esc(pt.side || '')}</div>`;
+          html += `<div><b>Причина:</b> ${esc(pt.reason || '—')}</div>`;
+          if (pt.entry_reason) {
+            html += `<div style="color:#94a3b8;font-size:11px;">Вход: ${esc(pt.entry_reason)}</div>`;
+          }
+        } else {
+          html += `<div style="color:#94a3b8;">Снимок баланса (тик)</div>`;
+        }
+        tip.innerHTML = html;
+        tip.style.display = 'block';
+        const left = e.clientX - rect.left + 12;
+        tip.style.left = (left + 215 > rect.width ? left - 225 : left) + 'px';
+        tip.style.top = Math.max(6, e.clientY - rect.top - 55) + 'px';
+      });
+      wrap.addEventListener('mouseleave', () => {
+        tip.style.display = 'none';
+        const hoverLine = document.getElementById('hoverLine');
+        if (hoverLine) hoverLine.setAttribute('visibility', 'hidden');
+      });
+    })();
+
+    function renderOrderBook() {
+      const sel = document.getElementById('obTickerSelect');
+      if (sel && sel.value) selectedTicker = sel.value;
+      document.getElementById('obTickerTitle').textContent = selectedTicker;
+      if (!lastSnapshot || !lastSnapshot.orderbooks) {
+        document.getElementById('obAsks').innerHTML = '<div style="color:var(--dim);font-size:12px;">Перезапустите main.py для обновления потока стакана</div>';
+        document.getElementById('obBids').innerHTML = '';
+        return;
+      }
+      const ob = lastSnapshot.orderbooks[selectedTicker];
+      if (!ob) {
+        document.getElementById('obAsks').innerHTML = '<div style="color:var(--dim);font-size:12px;">Нет данных стакана</div>';
+        document.getElementById('obBids').innerHTML = '';
+        return;
+      }
+      const asks = (ob.asks || []).slice(0, 6).reverse();
+      const bids = (ob.bids || []).slice(0, 6);
+      const maxQty = Math.max(1, ...asks.map(a => a.qty), ...bids.map(b => b.qty));
+
+      document.getElementById('obImbLabel').innerHTML =
+        `Дисбаланс: <b class="${ob.imbalance_pct >= 0 ? 'pos' : 'neg'}">${ob.imbalance_pct >= 0 ? '+' : ''}${ob.imbalance_pct}%</b>`;
+
+      document.getElementById('obAsks').innerHTML = asks.map(a => {
+        const w = Math.round((a.qty / maxQty) * 100);
+        return `<div class="ob-row ob-ask"><div class="ob-bar" style="width:${w}%"></div><span class="ob-price">${fmt(a.price)}</span><span class="ob-qty">${a.qty}</span></div>`;
+      }).join('');
+
+      document.getElementById('obSpread').innerHTML =
+        `<span>Спред: <b>${ob.spread.toFixed(2)} ₽</b> (${ob.spread_pct.toFixed(3)}%)</span><span>Mid: <b>${fmt(ob.mid_price)}</b></span>`;
+
+      document.getElementById('obBids').innerHTML = bids.map(b => {
+        const w = Math.round((b.qty / maxQty) * 100);
+        return `<div class="ob-row ob-bid"><div class="ob-bar" style="width:${w}%"></div><span class="ob-price">${fmt(b.price)}</span><span class="ob-qty">${b.qty}</span></div>`;
+      }).join('');
+    }
+
+    function render(data) {
+      lastSnapshot = data;
+      isRunning = data.running;
+      document.getElementById('toggleBtn').textContent = isRunning ? 'Пауза' : 'Запуск';
+      document.getElementById('killBadge').style.display = data.kill_switch ? 'inline-flex' : 'none';
+
+      document.getElementById('strategySelect').value = data.strategy;
+      if (data.execution_mode) document.getElementById('execSelect').value = data.execution_mode;
+      if (data.risk_config && data.risk_config.long_only !== undefined) {
+        document.getElementById('longOnlySelect').value = String(data.risk_config.long_only);
+      }
+      document.getElementById('feedSelect').value = data.feed_mode;
+      const tOpt = document.getElementById('optTInvest');
+      tOpt.disabled = !data.tinvest_configured;
+      tOpt.textContent = data.tinvest_configured ? 'Фид: T-Invest (Акции РФ)' : 'Фид: T-Invest (нет токена)';
+      const tgOpt = document.getElementById('optTInvestGlobal');
+      if (tgOpt) {
+        tgOpt.disabled = !data.tinvest_configured;
+        tgOpt.textContent = data.tinvest_configured ? 'Фид: T-Invest (FORTS + US Neo)' : 'Фид: FORTS + US Neo (нет токена)';
+      }
+
+      fillRiskForm(false);
+
+      const s = data.stats;
+      const a = data.analytics || {};
+      document.getElementById('kpiEquity').textContent = `${fmt(s.equity)} ₽`;
+      const pc = data.parked_cash;
+      const parkStr = pc && pc.enabled ? ` • ${esc(pc.ticker)}: ${fmt(pc.value)} ₽` : '';
+      document.getElementById('kpiCash').textContent = `Кэш: ${fmt(s.cash)} ₽${parkStr}`;
+
+      const netEl = document.getElementById('kpiNetPnl');
+      netEl.textContent = `${s.net_pnl >= 0 ? '+' : ''}${fmt(s.net_pnl)} ₽`;
+      netEl.className = `kpi-val ${s.net_pnl >= 0 ? 'pos' : 'neg'}`;
+      document.getElementById('kpiGross').textContent = `Gross: ${s.realized_gross_pnl >= 0 ? '+' : ''}${fmt(s.realized_gross_pnl)} ₽`;
+
+      const upEl = document.getElementById('kpiUpnl');
+      upEl.textContent = `${s.unrealized_pnl >= 0 ? '+' : ''}${fmt(s.unrealized_pnl)} ₽`;
+      upEl.className = `kpi-val ${s.unrealized_pnl >= 0 ? 'pos' : 'neg'}`;
+      document.getElementById('kpiOpenCount').textContent = `Позиций: ${data.positions.length}`;
+
+      document.getElementById('kpiComm').textContent = `${fmt(s.total_commission)} ₽`;
+      const commPct = data.risk_config ? (data.risk_config.commission_rate * 100).toFixed(3) : '0.050';
+      document.getElementById('kpiCommRate').textContent = `Ставка: ${commPct}%`;
+
+      document.getElementById('kpiWinrate').textContent = `${s.total_trades} / ${s.winrate}%`;
+      document.getElementById('kpiWL').textContent = `W/L: ${s.winning_trades} / ${s.losing_trades}`;
+
+      document.getElementById('kpiPf').textContent = `${s.profit_factor} / -${s.max_drawdown_pct}%`;
+      document.getElementById('kpiMaxDd').textContent = `Max DD: -${fmt(s.max_drawdown)} ₽`;
+
+      document.getElementById('kpiAvgDur').textContent = `${a.avg_duration_sec ?? 0} сек`;
+      document.getElementById('kpiAvgPnl').textContent = `Ср. трейд: ${a.avg_trade_pnl >= 0 ? '+' : ''}${fmt(a.avg_trade_pnl ?? 0)} ₽`;
+
+      document.getElementById('kpiBestWorst').innerHTML =
+        `<span class="pos">+${fmt(a.best_trade_pnl ?? 0)}</span> / <span class="neg">${fmt(a.worst_trade_pnl ?? 0)}</span>`;
+
+      renderChart(data.equity_curve);
+
+      document.getElementById('quotesBody').innerHTML = data.quotes.map(q => {
+        const tot = (q.bid_vol || 0) + (q.ask_vol || 0);
+        const imb = (q.imbalance_pct !== undefined && q.imbalance_pct !== null)
+          ? q.imbalance_pct
+          : (tot > 0 ? Number((((q.bid_vol - q.ask_vol) / tot) * 100).toFixed(1)) : 0);
+        return `
+        <tr class="clickable ${q.ticker === selectedTicker ? 'selected-row' : ''}" onclick="selectedTicker='${esc(q.ticker)}'; document.getElementById('obTickerSelect').value='${esc(q.ticker)}'; render(lastSnapshot);">
+          <td><b>${esc(q.ticker)}</b></td>
+          <td>${fmt(q.bid)}</td>
+          <td>${fmt(q.ask)}</td>
+          <td>${q.spread_pct.toFixed(3)}%</td>
+          <td class="${imb >= 0 ? 'pos' : 'neg'}">${imb >= 0 ? '+' : ''}${imb}%</td>
+        </tr>`;
+      }).join('');
+
+      const obSel = document.getElementById('obTickerSelect');
+      if (obSel && data.quotes.length) {
+        const curOpts = Array.from(obSel.options).map(o => o.value);
+        const newTickers = data.quotes.map(q => q.ticker);
+        if (JSON.stringify(curOpts) !== JSON.stringify(newTickers)) {
+          obSel.innerHTML = newTickers.map(t => `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+          selectedTicker = newTickers[0];
+          obSel.value = selectedTicker;
+        }
+      }
+
+      renderOrderBook();
+
+      document.getElementById('posBody').innerHTML = data.positions.length ? data.positions.map(p => `
+        <tr>
+          <td><b>${esc(p.ticker)}</b></td>
+          <td class="${p.side === 'LONG' ? 'pos' : 'neg'}">${esc(p.side)}</td>
+          <td>${p.lots} (${p.shares})</td>
+          <td>${fmt(p.entry_price)}</td>
+          <td>${fmt(p.mark_price)}</td>
+          <td>${fmt(p.sl)} / ${fmt(p.tp)}</td>
+          <td class="${p.unrealized_pnl >= 0 ? 'pos' : 'neg'}">${p.unrealized_pnl >= 0 ? '+' : ''}${fmt(p.unrealized_pnl)} ₽</td>
+          <td><button class="sm danger" onclick="closePos('${esc(p.ticker)}')">Закрыть</button></td>
+        </tr>`).join('') : '<tr><td colspan="8" style="color:var(--dim)">Нет открытых позиций</td></tr>';
+
+      document.getElementById('pendingBody').innerHTML = (data.pending_orders || []).length ? data.pending_orders.map(o => `
+        <tr>
+          <td><b>${esc(o.ticker)}</b></td>
+          <td class="${o.side === 'LONG' ? 'pos' : 'neg'}">${esc(o.side)}</td>
+          <td>${o.lots}</td>
+          <td>${fmt(o.limit_price)}</td>
+          <td>${esc(o.strategy)}</td>
+          <td><button class="sm" onclick="cancelOrder('${esc(o.ticker)}')">Отмена</button></td>
+        </tr>`).join('') : '<tr><td colspan="6" style="color:var(--dim)">Нет активных лимитных ордеров</td></tr>';
+
+      document.getElementById('tradesBody').innerHTML = data.trades.length ? data.trades.map(t => `
+        <tr>
+          <td>${esc(t.closed_at)}</td>
+          <td><b>${esc(t.ticker)}</b></td>
+          <td class="${t.side === 'LONG' ? 'pos' : 'neg'}">${esc(t.side)}</td>
+          <td>${t.lots}</td>
+          <td>${fmt(t.entry_price)}</td>
+          <td>${fmt(t.exit_price)}</td>
+          <td>${t.duration_sec ?? 0}с</td>
+          <td>${fmt(t.commission)} ₽</td>
+          <td class="${t.net_pnl >= 0 ? 'pos' : 'neg'}">${t.net_pnl >= 0 ? '+' : ''}${fmt(t.net_pnl)} ₽</td>
+          <td>${esc(t.strategy)}</td>
+          <td>${esc(t.exit_reason)}</td>
+        </tr>`).join('') : '<tr><td colspan="11" style="color:var(--dim)">Сделок пока нет</td></tr>';
+
+      document.getElementById('logsBox').innerHTML = data.logs.map(l => `
+        <div class="log-row"><span class="log-ts">[${esc(l.ts)}]</span><span class="lvl-${esc(l.level)}">${esc(l.level)}</span> ${esc(l.message)}</div>
+      `).join('');
+
+      const renderGroupRows = (rows) => rows && rows.length ? rows.map(r => `
+        <tr>
+          <td><b>${esc(r.name)}</b></td>
+          <td>${r.trades}</td>
+          <td>${r.wins}</td>
+          <td>${r.winrate}%</td>
+          <td>${fmt(r.commission)} ₽</td>
+          <td class="${r.net_pnl >= 0 ? 'pos' : 'neg'}"><b>${r.net_pnl >= 0 ? '+' : ''}${fmt(r.net_pnl)} ₽</b></td>
+        </tr>`).join('') : '<tr><td colspan="6" style="color:var(--dim)">Недостаточно данных</td></tr>';
+
+      document.getElementById('analyticsTickerBody').innerHTML = renderGroupRows(a.by_ticker);
+      document.getElementById('analyticsStratBody').innerHTML = renderGroupRows(a.by_strategy);
+    }
+
+    function connectWS() {
+      const badge = document.getElementById('wsBadge');
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onopen = () => { badge.textContent = 'WS: LIVE'; badge.className = 'badge'; };
+      ws.onmessage = (e) => render(JSON.parse(e.data));
+      ws.onclose = () => {
+        badge.textContent = 'WS: RECONNECTING';
+        badge.className = 'badge warn';
+        setTimeout(connectWS, 1500);
+      };
+    }
+    connectWS();
+  </script>
+</body>
+</html>
