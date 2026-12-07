@@ -361,7 +361,9 @@ class TradingEngine:
                 self._log("WARN", f"Прогрев стратегии пропущен: {exc}")
 
         if isinstance(self.broker, TInvestBroker) and (
-            self.broker.needs_sync or self._tick_counter == 0 or self._tick_counter % 15 == 0
+            self.broker.needs_sync
+            or self.broker.last_sync_at is None
+            or (datetime.now(timezone.utc) - self.broker.last_sync_at).total_seconds() >= settings.account_sync_interval_sec
         ):
             sync_res = await self.broker.sync_account()
             if sync_res.get("first_sync") and sync_res.get("equity", 0) > 0:
@@ -586,6 +588,11 @@ class TradingEngine:
                 pass
             self._task = None
         self._log("INFO", "Бот остановлен")
+
+    async def close(self) -> None:
+        await self.feed.close()
+        if isinstance(self.broker, TInvestBroker):
+            await self.broker.close()
 
     def get_snapshot(self) -> dict:
         stats = asdict(self.broker.get_stats())

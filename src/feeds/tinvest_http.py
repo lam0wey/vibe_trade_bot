@@ -1,17 +1,22 @@
 from decimal import Decimal
+import logging
 from pathlib import Path
 import ssl
 import certifi
 import httpx
 
+logger = logging.getLogger(__name__)
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
-def build_tinvest_ssl_context(ca_path: str | Path = "certs/russian_trusted_root_ca.pem") -> ssl.SSLContext | bool:
+
+def build_tinvest_ssl_context(ca_path: str | Path | None = None) -> ssl.SSLContext | bool:
     """Создать SSLContext с корневым сертификатом Минцифры для T-Invest API."""
-    path = Path(ca_path)
+    path = Path(ca_path) if ca_path is not None else (PROJECT_ROOT / "certs" / "russian_trusted_root_ca.pem")
     if path.exists():
         ctx = ssl.create_default_context(cafile=certifi.where())
         ctx.load_verify_locations(cafile=str(path))
         return ctx
+    logger.warning("Сертификат Минцифры не найден по пути %s; используется системный CA-бандл", path)
     return True
 
 

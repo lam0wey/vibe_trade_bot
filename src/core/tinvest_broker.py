@@ -569,6 +569,7 @@ class TInvestBroker(BaseBroker):
             pos.lots -= executed_lots
             pos.shares = max(0, pos.shares - closed_shares)
             pos.entry_commission = max(0.0, pos.entry_commission - entry_comm_part)
+            self.needs_sync = True
         else:
             del self.positions[ticker]
         self.closed_trades.append(trade)

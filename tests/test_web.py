@@ -53,3 +53,19 @@ def test_web_dashboard_routes():
         res_json = client.get("/api/export/trades.json")
         assert res_json.status_code == 200
         assert isinstance(res_json.json(), list)
+
+        # CSRF & strict origin check
+        res_evil = client.post("/api/reset", headers={"Origin": "http://localhost.evil.com"})
+        assert res_evil.status_code == 403
+        res_ok_origin = client.post("/api/reset", headers={"Origin": "http://127.0.0.1:8000"})
+        assert res_ok_origin.status_code == 200
+
+
+def test_is_allowed_origin_strict_hostname():
+    from src.web.app import _is_allowed_origin
+
+    assert _is_allowed_origin("http://127.0.0.1:8000") is True
+    assert _is_allowed_origin("http://localhost:3000") is True
+    assert _is_allowed_origin("http://localhost.evil.com") is False
+    assert _is_allowed_origin("https://evil.example.com") is False
+    assert _is_allowed_origin("ftp://127.0.0.1") is False

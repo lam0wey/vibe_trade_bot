@@ -228,3 +228,60 @@ def test_adaptive_and_dual_ema_warmup_with_hourly_and_daily_bars():
         dual_ema.on_trade(TradeTick("SBER", t0 + timedelta(days=d), 280.0 + d * 0.5, 10, True))
     assert dual_ema._compute_emas("SBER") is not None
 
+
+@pytest.mark.asyncio
+async def test_tinvest_feed_deduplicates_ticks_and_parses_trade_time():
+    from src.config import InstrumentSpec
+    from src.feeds.tinvest_feed import TInvestMarketFeed
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/GetOrderBook"):
+            return httpx.Response(
+                200,
+                json={
+                    "bids": [{"price": {"units": "285", "nano": 0}, "quantity": 10}],
+                    "asks": [{"price": {"units": "285", "nano": 100000000}, "quantity": 10}],
+                },
+            )
+        if path.endswith("/GetLastTrades"):
+            return httpx.Response(
+                200,
+                json={
+                    "trades": [
+                        {
+                            "time": "2026-12-07T10:00:01Z",
+                            "price": {"units": "285", "nano": 0},
+                            "quantity": 5,
+                            "direction": "TRADE_DIRECTION_BUY",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(404)
+
+    feed = TInvestMarketFeed(
+        token="ro-tok",
+        instruments={"SBER": InstrumentSpec("SBER", "BBG004730N88", "Сбербанк", 10, 0.01, 285.0)},
+        transport=httpx.MockTransport(handler),
+    )
+    batch1 = await feed.fetch_batch()
+    assert len(batch1) == 1
+    assert len(batch1[0][1]) == 1
+    assert batch1[0][1][0].timestamp == datetime(2026, 12, 7, 10, 0, 1, tzinfo=timezone.utc)
+
+    # Повторный опрос тех же самых сделок не должен возвращать дубликаты
+    batch2 = await feed.fetch_batch()
+    assert len(batch2) == 1
+    assert len(batch2[0][1]) == 0
+    await feed.close()
+
+
+def test_settings_tokens_use_secret_str():
+    from src.config import Settings
+
+    s = Settings(tinvest_live_token="super-secret-live-token")
+    assert "super-secret-live-token" not in repr(s)
+    assert s.effective_live_token == "super-secret-live-token"
+
+

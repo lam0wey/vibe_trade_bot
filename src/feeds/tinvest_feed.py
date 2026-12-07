@@ -1,3 +1,5 @@
+import asyncio
+from collections import defaultdict, deque
 from datetime import datetime, timezone
 import httpx
 
@@ -19,23 +21,42 @@ class TInvestMarketFeed(BaseMarketFeed):
 
     BASE_URL = "https://invest-public-api.tinkoff.ru/rest"
 
-    def __init__(self, token: str, instruments: dict[str, InstrumentSpec] | None = None) -> None:
+    def __init__(
+        self,
+        token: str,
+        instruments: dict[str, InstrumentSpec] | None = None,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
         self.token = token
         self.instruments = instruments or DEFAULT_INSTRUMENTS
-        self._client = create_tinvest_async_client(token=token, base_url=self.BASE_URL, timeout=5.0)
+        self._client = create_tinvest_async_client(
+            token=token, base_url=self.BASE_URL, timeout=5.0, transport=transport
+        )
+        self._sem = asyncio.Semaphore(4)
+        self._seen_trades: dict[str, deque[tuple]] = defaultdict(lambda: deque(maxlen=500))
         self.last_error: str | None = None
 
     async def _post(self, service_method: str, payload: dict) -> dict | None:
-        try:
-            resp = await self._client.post(f"/{service_method}", json=payload)
-            if resp.status_code != 200:
-                self.last_error = f"HTTP {resp.status_code}: {resp.text[:160]}"
+        for attempt in range(2):
+            try:
+                resp = await self._client.post(f"/{service_method}", json=payload)
+                if resp.status_code == 429 and attempt == 0:
+                    reset_raw = resp.headers.get("x-ratelimit-reset", "1")
+                    try:
+                        wait_sec = min(5.0, max(0.2, float(reset_raw)))
+                    except ValueError:
+                        wait_sec = 1.0
+                    await asyncio.sleep(wait_sec)
+                    continue
+                if resp.status_code != 200:
+                    self.last_error = f"HTTP {resp.status_code}: {resp.text[:160]}"
+                    return None
+                self.last_error = None
+                return resp.json()
+            except Exception as exc:
+                self.last_error = str(exc)
                 return None
-            self.last_error = None
-            return resp.json()
-        except Exception as exc:
-            self.last_error = str(exc)
-            return None
+        return None
 
     async def fetch_orderbook(self, ticker: str, figi: str, depth: int = 1) -> OrderBook | None:
         ob_data = await self._post(
@@ -58,17 +79,21 @@ class TInvestMarketFeed(BaseMarketFeed):
             return None
         return OrderBook(ticker=ticker, timestamp=datetime.now(timezone.utc), bids=bids, asks=asks)
 
-    async def fetch_batch(self) -> list[tuple[OrderBook, list[TradeTick]]]:
-        batch: list[tuple[OrderBook, list[TradeTick]]] = []
-        now = datetime.now(timezone.utc)
-
-        for ticker, spec in self.instruments.items():
-            ob_data = await self._post(
-                "tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook",
-                {"figi": spec.figi, "depth": 10},
+    async def _fetch_one(self, ticker: str, spec: InstrumentSpec) -> tuple[OrderBook, list[TradeTick]] | None:
+        async with self._sem:
+            now = datetime.now(timezone.utc)
+            ob_data, trades_data = await asyncio.gather(
+                self._post(
+                    "tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook",
+                    {"figi": spec.figi, "depth": 10},
+                ),
+                self._post(
+                    "tinkoff.public.invest.api.contract.v1.MarketDataService/GetLastTrades",
+                    {"figi": spec.figi},
+                ),
             )
             if not ob_data:
-                continue
+                return None
 
             bids = [
                 OrderBookLevel(
@@ -87,34 +112,44 @@ class TInvestMarketFeed(BaseMarketFeed):
                 if _quotation_to_float(lvl.get("price")) > 0
             ]
             if not bids or not asks:
-                continue
+                return None
 
             ob = OrderBook(ticker=ticker, timestamp=now, bids=bids, asks=asks)
 
-            trades_data = await self._post(
-                "tinkoff.public.invest.api.contract.v1.MarketDataService/GetLastTrades",
-                {"figi": spec.figi},
-            )
             ticks: list[TradeTick] = []
+            seen = self._seen_trades[ticker]
             if trades_data:
-                for tr in trades_data.get("trades", [])[-5:]:
+                for tr in trades_data.get("trades", [])[-15:]:
                     price = _quotation_to_float(tr.get("price"))
                     qty = int(tr.get("quantity", 0))
                     direction = tr.get("direction", "")
-                    if price > 0 and qty > 0:
-                        ticks.append(
-                            TradeTick(
-                                ticker=ticker,
-                                timestamp=now,
-                                price=price,
-                                quantity=qty,
-                                is_buy=(direction == "TRADE_DIRECTION_BUY"),
-                            )
+                    if price <= 0 or qty <= 0:
+                        continue
+                    ts_raw = tr.get("time")
+                    try:
+                        tick_ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00")) if ts_raw else now
+                    except ValueError:
+                        tick_ts = now
+                    is_buy = direction == "TRADE_DIRECTION_BUY"
+                    key = (tick_ts.isoformat(), price, qty, is_buy)
+                    if key in seen:
+                        continue
+                    seen.append(key)
+                    ticks.append(
+                        TradeTick(
+                            ticker=ticker,
+                            timestamp=tick_ts,
+                            price=price,
+                            quantity=qty,
+                            is_buy=is_buy,
                         )
+                    )
 
-            batch.append((ob, ticks))
+            return ob, ticks
 
-        return batch
+    async def fetch_batch(self) -> list[tuple[OrderBook, list[TradeTick]]]:
+        results = await asyncio.gather(*(self._fetch_one(t, s) for t, s in self.instruments.items()))
+        return [item for item in results if item is not None]
 
     async def close(self) -> None:
         await self._client.aclose()

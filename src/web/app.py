@@ -1,8 +1,9 @@
 import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 
@@ -60,7 +61,11 @@ class RiskUpdatePayload(BaseModel):
 def _is_allowed_origin(origin: str | None) -> bool:
     if not origin:
         return True
-    return origin.startswith("http://127.0.0.1") or origin.startswith("http://localhost")
+    try:
+        parsed = urlparse(origin)
+    except Exception:
+        return False
+    return parsed.scheme in ("http", "https") and parsed.hostname in ("127.0.0.1", "localhost")
 
 
 def create_app(auto_start: bool = True) -> FastAPI:
@@ -74,10 +79,18 @@ def create_app(auto_start: bool = True) -> FastAPI:
             yield
         finally:
             await engine.stop()
-            await engine.feed.close()
+            await engine.close()
 
     app = FastAPI(title="MOEX Paper Scalper", lifespan=lifespan)
     app.state.engine = engine
+
+    @app.middleware("http")
+    async def csrf_origin_middleware(request: Request, call_next):
+        if request.method in ("POST", "PUT", "DELETE"):
+            origin = request.headers.get("origin") or request.headers.get("referer")
+            if origin and not _is_allowed_origin(origin):
+                return JSONResponse(status_code=403, content={"detail": "Forbidden origin"})
+        return await call_next(request)
 
     @app.get("/", response_class=HTMLResponse)
     async def index() -> str:
@@ -182,9 +195,9 @@ def create_app(auto_start: bool = True) -> FastAPI:
             )
             if candles:
                 return candles, "bybit_1m"
-        elif settings.tinvest_token:
+        elif settings.effective_readonly_token:
             candles = await fetch_tinvest_candles(
-                token=settings.tinvest_token,
+                token=settings.effective_readonly_token,
                 ticker=ticker,
                 hours=max(1, min(hours, 168)),
             )
@@ -203,7 +216,7 @@ def create_app(auto_start: bool = True) -> FastAPI:
             cash_sweep_enabled=engine.risk.config.cash_sweep_enabled,
             cash_sweep_ticker=engine.risk.config.cash_sweep_ticker,
         )
-        res = bt.run(candles=candles, strategy_name=payload.strategy, risk_config=engine.risk.config)
+        res = await asyncio.to_thread(bt.run, candles=candles, strategy_name=payload.strategy, risk_config=engine.risk.config)
         res["source"] = source
         res["ticker"] = payload.ticker
         return res
@@ -217,7 +230,7 @@ def create_app(auto_start: bool = True) -> FastAPI:
             cash_sweep_enabled=engine.risk.config.cash_sweep_enabled,
             cash_sweep_ticker=engine.risk.config.cash_sweep_ticker,
         )
-        comparison = bt.compare_strategies(candles=candles, risk_config=engine.risk.config)
+        comparison = await asyncio.to_thread(bt.compare_strategies, candles=candles, risk_config=engine.risk.config)
         return {
             "ticker": payload.ticker,
             "source": source,

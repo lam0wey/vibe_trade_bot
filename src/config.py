@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -216,10 +217,10 @@ class Settings(BaseSettings):
     feed_mode: str = "mock"  # "mock" | "t_invest"
     trade_mode: str = "paper"  # "paper" | "sandbox" | "live"
     allow_live_trading: bool = False  # Явный предохранитель для TRADE_MODE=live
-    tinvest_token: str = ""
-    tinvest_readonly_token: str = ""
-    tinvest_sandbox_token: str = ""
-    tinvest_live_token: str = ""
+    tinvest_token: SecretStr = SecretStr("")
+    tinvest_readonly_token: SecretStr = SecretStr("")
+    tinvest_sandbox_token: SecretStr = SecretStr("")
+    tinvest_live_token: SecretStr = SecretStr("")
     tinvest_live_account_id: str = ""
     max_single_order_rub: float = 500_000.0
     account_sync_interval_sec: float = 15.0
@@ -246,17 +247,21 @@ class Settings(BaseSettings):
     sweep_buffer_pct: float = 15.0
     sweep_cooldown_sec: float = 600.0
 
+    @staticmethod
+    def _unwrap(val: SecretStr | str) -> str:
+        return val.get_secret_value() if isinstance(val, SecretStr) else str(val or "")
+
     @property
     def effective_readonly_token(self) -> str:
-        return self.tinvest_readonly_token or self.tinvest_token
+        return self._unwrap(self.tinvest_readonly_token) or self._unwrap(self.tinvest_token)
 
     @property
     def effective_sandbox_token(self) -> str:
-        return self.tinvest_sandbox_token or self.tinvest_token
+        return self._unwrap(self.tinvest_sandbox_token) or self._unwrap(self.tinvest_token)
 
     @property
     def effective_live_token(self) -> str:
-        return self.tinvest_live_token
+        return self._unwrap(self.tinvest_live_token)
 
 
 settings = Settings()
