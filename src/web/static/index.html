@@ -209,6 +209,10 @@
           <option value="impulse_vwap">Импульс / VWAP</option>
           <option value="mean_reversion">Возврат к среднему (RSI)</option>
         </select>
+        <select id="tradeModeSelect" onchange="changeTradeMode(this.value)">
+          <option value="paper">Счёт: Paper (Локально)</option>
+          <option id="optSandboxMode" value="sandbox">Счёт: T-Invest Sandbox</option>
+        </select>
         <select id="execSelect" onchange="changeExecMode(this.value)">
           <option value="limit">Ордера: Лимитные</option>
           <option value="market">Ордера: Рыночные</option>
@@ -473,7 +477,9 @@
           <div class="field"><label>Cooldown после убытка (сек)</label><input id="rk_cooldown_seconds" type="number" step="1" min="0" max="600" /></div>
           <div class="field"><label>Макс. удержание (сек)</label><input id="rk_max_hold_seconds" type="number" step="5" min="5" max="3600" /></div>
           <div class="field"><label>Комиссия брокера (%)</label><input id="rk_commission_pct" type="number" step="0.005" min="0" max="5" /></div>
-          <div class="field"><label>Парковка кэша в TMON</label><select id="rk_park_idle_cash"><option value="true">Включена (TMON 0% ком.)</option><option value="false">Выключена (0% годовых)</option></select></div>
+          <div class="field"><label>Парковка кэша (Cash Sweep)</label><select id="rk_park_idle_cash"><option value="true">Включена (0% ком.)</option><option value="false">Выключена (0% годовых)</option></select></div>
+          <div class="field"><label>Фонд парковки</label><select id="rk_cash_sweep_ticker"><option value="TMON">TMON (Т-Капитал)</option><option value="LQDT">LQDT (ВИМ Ликвидность)</option></select></div>
+          <div class="field"><label>Порог парковки (₽)</label><input id="rk_cash_sweep_min_rub" type="number" step="100" min="0" max="1000000" /></div>
         </div>
       </div>
     </div>
@@ -547,6 +553,11 @@
       if (res) showToast(res.message || `Фид: ${val}`);
       else if (lastSnapshot) document.getElementById('feedSelect').value = lastSnapshot.feed_mode;
     }
+    async function changeTradeMode(val) {
+      const res = await apiPost('/api/trade-mode', { mode: val });
+      if (res) showToast(res.message || `Счёт: ${val}`);
+      else if (lastSnapshot) document.getElementById('tradeModeSelect').value = lastSnapshot.trade_mode;
+    }
     async function closePos(ticker) {
       const res = await apiPost(`/api/positions/${encodeURIComponent(ticker)}/close`);
       if (res) showToast(`Позиция ${ticker} закрыта (${res.net_pnl >= 0 ? '+' : ''}${fmt(res.net_pnl)} ₽)`);
@@ -573,6 +584,12 @@
       if (rc.park_idle_cash !== undefined) {
         document.getElementById('rk_park_idle_cash').value = String(rc.park_idle_cash);
       }
+      if (rc.cash_sweep_ticker) {
+        document.getElementById('rk_cash_sweep_ticker').value = rc.cash_sweep_ticker;
+      }
+      if (rc.cash_sweep_min_rub !== undefined) {
+        document.getElementById('rk_cash_sweep_min_rub').value = rc.cash_sweep_min_rub;
+      }
       riskFormInitialized = true;
     }
 
@@ -589,6 +606,8 @@
         max_hold_seconds: parseFloat(document.getElementById('rk_max_hold_seconds').value),
         commission_rate: parseFloat(document.getElementById('rk_commission_pct').value) / 100.0,
         park_idle_cash: document.getElementById('rk_park_idle_cash').value === 'true',
+        cash_sweep_ticker: document.getElementById('rk_cash_sweep_ticker').value,
+        cash_sweep_min_rub: parseFloat(document.getElementById('rk_cash_sweep_min_rub').value),
       };
       const res = await apiPost('/api/risk', payload);
       if (res) showToast('Риск-параметры обновлены');
@@ -796,6 +815,25 @@
         document.getElementById('longOnlySelect').value = String(data.risk_config.long_only);
       }
       document.getElementById('feedSelect').value = data.feed_mode;
+      const tmSel = document.getElementById('tradeModeSelect');
+      if (tmSel && data.trade_mode) {
+        if (data.trade_mode === 'live') {
+          if (!Array.from(tmSel.options).some(o => o.value === 'live')) {
+            const opt = document.createElement('option');
+            opt.value = 'live';
+            opt.textContent = 'Счёт: T-Invest LIVE';
+            tmSel.appendChild(opt);
+          }
+          tmSel.value = 'live';
+        } else {
+          tmSel.value = data.trade_mode;
+        }
+      }
+      const sbxOpt = document.getElementById('optSandboxMode');
+      if (sbxOpt) {
+        sbxOpt.disabled = !data.tinvest_configured;
+        sbxOpt.textContent = data.tinvest_configured ? 'Счёт: T-Invest Sandbox' : 'Счёт: Sandbox (нет токена)';
+      }
       const tOpt = document.getElementById('optTInvest');
       tOpt.disabled = !data.tinvest_configured;
       tOpt.textContent = data.tinvest_configured ? 'Фид: T-Invest (Акции РФ)' : 'Фид: T-Invest (нет токена)';

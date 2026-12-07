@@ -1,6 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
+from uuid import uuid4
 
 
 class Side(str, Enum):
@@ -75,6 +76,7 @@ class Position:
     stop_loss_price: float | None = None
     take_profit_price: float | None = None
     trailing_active: bool = False
+    figi: str = ""
 
 
 @dataclass
@@ -90,6 +92,8 @@ class PendingLimitOrder:
     take_profit_price: float | None = None
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     ttl_seconds: float = 8.0
+    order_id: str = field(default_factory=lambda: str(uuid4()))
+    broker_order_id: str | None = None
 
 
 @dataclass

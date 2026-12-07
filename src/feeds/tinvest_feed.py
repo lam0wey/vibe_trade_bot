@@ -1,20 +1,14 @@
 from datetime import datetime, timezone
-from pathlib import Path
-import ssl
-import certifi
 import httpx
 
 from src.config import DEFAULT_INSTRUMENTS, InstrumentSpec
 from src.core.models import OrderBook, OrderBookLevel, TradeTick
 from src.feeds.base import BaseMarketFeed
+from src.feeds.tinvest_http import create_tinvest_async_client, quotation_to_float
 
 
 def _quotation_to_float(q: dict | None) -> float:
-    if not q:
-        return 0.0
-    units = int(q.get("units", 0))
-    nano = int(q.get("nano", 0))
-    return units + nano / 1_000_000_000.0
+    return quotation_to_float(q)
 
 
 class TInvestMarketFeed(BaseMarketFeed):
@@ -28,21 +22,7 @@ class TInvestMarketFeed(BaseMarketFeed):
     def __init__(self, token: str, instruments: dict[str, InstrumentSpec] | None = None) -> None:
         self.token = token
         self.instruments = instruments or DEFAULT_INSTRUMENTS
-        ca_path = Path("certs/russian_trusted_root_ca.pem")
-        verify_ctx: ssl.SSLContext | bool = True
-        if ca_path.exists():
-            ctx = ssl.create_default_context(cafile=certifi.where())
-            ctx.load_verify_locations(cafile=str(ca_path))
-            verify_ctx = ctx
-        self._client = httpx.AsyncClient(
-            base_url=self.BASE_URL,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": "application/json",
-            },
-            verify=verify_ctx,
-            timeout=5.0,
-        )
+        self._client = create_tinvest_async_client(token=token, base_url=self.BASE_URL, timeout=5.0)
         self.last_error: str | None = None
 
     async def _post(self, service_method: str, payload: dict) -> dict | None:
@@ -56,6 +36,27 @@ class TInvestMarketFeed(BaseMarketFeed):
         except Exception as exc:
             self.last_error = str(exc)
             return None
+
+    async def fetch_orderbook(self, ticker: str, figi: str, depth: int = 1) -> OrderBook | None:
+        ob_data = await self._post(
+            "tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook",
+            {"figi": figi, "depth": depth},
+        )
+        if not ob_data:
+            return None
+        bids = [
+            OrderBookLevel(price=quotation_to_float(lvl.get("price")), quantity=int(lvl.get("quantity", 0)))
+            for lvl in ob_data.get("bids", [])
+            if quotation_to_float(lvl.get("price")) > 0
+        ]
+        asks = [
+            OrderBookLevel(price=quotation_to_float(lvl.get("price")), quantity=int(lvl.get("quantity", 0)))
+            for lvl in ob_data.get("asks", [])
+            if quotation_to_float(lvl.get("price")) > 0
+        ]
+        if not bids or not asks:
+            return None
+        return OrderBook(ticker=ticker, timestamp=datetime.now(timezone.utc), bids=bids, asks=asks)
 
     async def fetch_batch(self) -> list[tuple[OrderBook, list[TradeTick]]]:
         batch: list[tuple[OrderBook, list[TradeTick]]] = []

@@ -20,18 +20,54 @@ class RiskConfig:
     min_trade_cooldown_seconds: float = 60.0
     max_hold_seconds: float = 86400.0
     long_only: bool = True
+    cash_sweep_enabled: bool = True
+    cash_sweep_ticker: str = "TMON"
+    cash_sweep_min_rub: float = 1000.0
+    cash_sweep_buffer_rub: float = 100.0
+    sweep_min_rub: float = 5000.0
+    sweep_buffer_pct: float = 15.0
+    sweep_cooldown_sec: float = 600.0
 
 
 class RiskManager:
     """Контроль рисков для скальпинга: kill-switch, фильтр спреда, cooldown, размер позиции, SL/TP."""
+
+    CASH_EQUIVALENTS = {"TMON", "LQDT"}
 
     def __init__(self, config: RiskConfig | None = None) -> None:
         self.config = config or RiskConfig()
         self.kill_switch_active = False
         self._last_loss_time: dict[str, datetime] = {}
         self._last_trade_time: dict[str, datetime] = {}
+        self._last_sweep_time: datetime | None = None
         self._current_day = None
         self._day_start_equity: float | None = None
+
+    def adjust_day_start_equity(self, cash_flow: float) -> None:
+        """Корректирует базу дневного расчёта при внешнем пополнении/выводе, чтобы не срабатывал ложный kill-switch."""
+        if self._day_start_equity is not None and cash_flow != 0.0:
+            self._day_start_equity = max(0.0, self._day_start_equity + cash_flow)
+
+    def should_sweep(
+        self,
+        free_rub: float,
+        equity: float,
+        reserved_cash: float = 0.0,
+        now: datetime | None = None,
+    ) -> float:
+        if not self.config.cash_sweep_enabled:
+            return 0.0
+        current_time = now or datetime.now(timezone.utc)
+        if self._last_sweep_time is not None:
+            elapsed = (current_time - self._last_sweep_time).total_seconds()
+            if elapsed < self.config.sweep_cooldown_sec:
+                return 0.0
+        op_buffer = max(self.config.cash_sweep_buffer_rub, max(0.0, equity) * (self.config.sweep_buffer_pct / 100.0))
+        sweepable = free_rub - reserved_cash - op_buffer
+        if sweepable < self.config.sweep_min_rub:
+            return 0.0
+        self._last_sweep_time = current_time
+        return sweepable
 
     def reset_kill_switch(self) -> None:
         self.kill_switch_active = False
@@ -89,6 +125,17 @@ class RiskManager:
                 return False, f"trade_cooldown ({elapsed_t:.1f}s < {self.config.min_trade_cooldown_seconds:.1f}s)"
 
         return True, "ok"
+
+    def is_cash_equivalent(self, ticker: str) -> bool:
+        return ticker.upper() in self.CASH_EQUIVALENTS
+
+    def calculate_sweep_amount(self, free_cash: float, reserved_cash: float = 0.0) -> float:
+        if not self.config.cash_sweep_enabled:
+            return 0.0
+        sweepable = free_cash - reserved_cash - self.config.cash_sweep_buffer_rub
+        if sweepable < self.config.cash_sweep_min_rub:
+            return 0.0
+        return sweepable
 
     def calculate_lots(self, equity: float, price: float, lot_size: int) -> int:
         if equity <= 0 or price <= 0 or lot_size <= 0:

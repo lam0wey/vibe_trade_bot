@@ -178,9 +178,13 @@ class PaperBroker:
         notional = lots * lot_size * limit_price
         required = notional * (1.0 + self.commission_rate)
         available_cash = self.cash - self.get_reserved_cash()
-        if available_cash < required and self.park_cash_enabled and self.parked_shares > 0:
-            self._unpark_cash(required - available_cash)
-            available_cash = self.cash - self.get_reserved_cash()
+        if available_cash < required:
+            if ttl_seconds > 10.0 and self.park_cash_enabled and self.parked_shares > 0:
+                self._unpark_cash(required - available_cash)
+                available_cash = self.cash - self.get_reserved_cash()
+            elif self.park_cash_enabled and (available_cash + self.get_parked_value()) >= required:
+                # Короткая лимитка: не продаём TMON заранее, распаркуем в _commit_open при исполнении
+                available_cash += self.get_parked_value()
         if available_cash < required:
             return None
 
@@ -309,7 +313,7 @@ class PaperBroker:
         price = ob.best_bid if (ob and ob.best_bid > 0) else self.parked_avg_price
         return self.parked_shares * price
 
-    def park_idle_cash(self, buffer_rub: float = 50.0) -> int:
+    def park_idle_cash(self, buffer_rub: float = 50.0, min_sweep_rub: float = 0.0) -> int:
         if not self.park_cash_enabled:
             return 0
         ob = self.orderbooks.get(self.parked_ticker)
@@ -317,7 +321,7 @@ class PaperBroker:
             return 0
         free_cash = self.cash - self.get_reserved_cash() - buffer_rub
         unit_cost = ob.best_ask * (1.0 + self.park_commission_rate)
-        if free_cash < unit_cost or unit_cost <= 0:
+        if free_cash < max(unit_cost, min_sweep_rub) or unit_cost <= 0:
             return 0
         shares_to_buy = int(free_cash // unit_cost)
         if shares_to_buy <= 0:

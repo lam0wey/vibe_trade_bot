@@ -1,9 +1,6 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 import random
-import ssl
-import certifi
 import httpx
 
 from src.config import BEST_FORTS_US_INSTRUMENTS, CRYPTO_INSTRUMENTS, DEFAULT_INSTRUMENTS, InstrumentSpec, settings
@@ -11,6 +8,7 @@ from src.core.engine import STRATEGY_REGISTRY
 from src.core.models import OrderBook, OrderBookLevel, TradeTick
 from src.core.paper_broker import PaperBroker
 from src.core.risk_manager import RiskConfig, RiskManager
+from src.feeds.tinvest_http import create_tinvest_async_client, quotation_to_float
 
 
 @dataclass(frozen=True)
@@ -25,9 +23,7 @@ class HistoricalCandle:
 
 
 def _q2f(q: dict | None) -> float:
-    if not q:
-        return 0.0
-    return int(q.get("units", 0)) + int(q.get("nano", 0)) / 1_000_000_000.0
+    return quotation_to_float(q)
 
 
 async def fetch_tinvest_candles(
@@ -40,22 +36,13 @@ async def fetch_tinvest_candles(
     if not spec or not token:
         return []
 
-    ca_path = Path("certs/russian_trusted_root_ca.pem")
-    verify_ctx: ssl.SSLContext | bool = True
-    if ca_path.exists():
-        ctx = ssl.create_default_context(cafile=certifi.where())
-        ctx.load_verify_locations(cafile=str(ca_path))
-        verify_ctx = ctx
-
     now = datetime.now(timezone.utc)
     from_dt = now - timedelta(hours=hours)
 
     try:
-        async with httpx.AsyncClient(verify=verify_ctx, timeout=8.0) as client:
+        async with create_tinvest_async_client(token=token, timeout=8.0) as client:
             resp = await client.post(
-                "https://invest-public-api.tinkoff.ru/rest/"
-                "tinkoff.public.invest.api.contract.v1.MarketDataService/GetCandles",
-                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                "/tinkoff.public.invest.api.contract.v1.MarketDataService/GetCandles",
                 json={
                     "figi": spec.figi,
                     "from": from_dt.isoformat(),
@@ -163,20 +150,35 @@ class Backtester:
         initial_balance: float = 100_000.0,
         commission_rate: float = 0.0005,
         instruments: dict[str, InstrumentSpec] | None = None,
+        cash_sweep_enabled: bool = False,
+        cash_sweep_ticker: str = "TMON",
+        cash_sweep_apy: float = 0.15,
+        cash_sweep_commission_rate: float = 0.0,
     ) -> None:
         self.initial_balance = initial_balance
         self.commission_rate = commission_rate
         self.instruments = instruments or (DEFAULT_INSTRUMENTS | CRYPTO_INSTRUMENTS | BEST_FORTS_US_INSTRUMENTS)
+        self.cash_sweep_enabled = cash_sweep_enabled
+        self.cash_sweep_ticker = cash_sweep_ticker
+        self.cash_sweep_apy = cash_sweep_apy
+        self.cash_sweep_commission_rate = cash_sweep_commission_rate
 
     def run(
         self,
         candles: list[HistoricalCandle],
         strategy_name: str = "impulse_vwap",
         risk_config: RiskConfig | None = None,
+        cash_sweep_candles: list[HistoricalCandle] | None = None,
     ) -> dict:
         strat_cls = STRATEGY_REGISTRY.get(strategy_name, STRATEGY_REGISTRY["impulse_vwap"])
         strategy = strat_cls()
-        broker = PaperBroker(initial_balance=self.initial_balance, commission_rate=self.commission_rate)
+        broker = PaperBroker(
+            initial_balance=self.initial_balance,
+            commission_rate=self.commission_rate,
+            park_cash_enabled=self.cash_sweep_enabled,
+            parked_ticker=self.cash_sweep_ticker,
+            park_commission_rate=self.cash_sweep_commission_rate,
+        )
         cfg = risk_config or RiskConfig(
             max_daily_loss_pct=settings.max_daily_loss_pct,
             max_position_pct=settings.max_position_pct,
@@ -192,7 +194,28 @@ class Backtester:
         risk = RiskManager(cfg)
         broker.record_equity_point(candles[0].timestamp if candles else datetime.now(timezone.utc))
 
+        sweep_price = 140.0 if self.cash_sweep_ticker == "TMON" else 1.55
+        sweep_map = {c.timestamp.date(): c.close for c in (cash_sweep_candles or [])}
+        prev_ts = candles[0].timestamp if candles else None
+
         for candle in candles:
+            if self.cash_sweep_enabled:
+                if candle.timestamp.date() in sweep_map:
+                    sweep_price = sweep_map[candle.timestamp.date()]
+                elif prev_ts is not None:
+                    dt_years = max(0.0, (candle.timestamp - prev_ts).total_seconds()) / (365.0 * 86400.0)
+                    sweep_price *= 1.0 + self.cash_sweep_apy * dt_years
+                prev_ts = candle.timestamp
+                sweep_half_spread = sweep_price * 0.0001  # 0.02% спред
+                broker.update_orderbook(
+                    OrderBook(
+                        ticker=self.cash_sweep_ticker,
+                        timestamp=candle.timestamp,
+                        bids=[OrderBookLevel(price=round(sweep_price - sweep_half_spread, 4), quantity=1_000_000)],
+                        asks=[OrderBookLevel(price=round(sweep_price + sweep_half_spread, 4), quantity=1_000_000)],
+                    )
+                )
+
             spec = self.instruments.get(candle.ticker, DEFAULT_INSTRUMENTS["SBER"])
             half_spread = spec.min_price_step
             is_bull = candle.close >= candle.open
@@ -227,12 +250,14 @@ class Backtester:
                     trade = broker.close_position(candle.ticker, reason=exit_reason)
                     if trade:
                         risk.register_trade_result(candle.ticker, trade.net_pnl, candle.timestamp)
+                if self.cash_sweep_enabled:
+                    broker.park_idle_cash(buffer_rub=cfg.cash_sweep_buffer_rub, min_sweep_rub=cfg.cash_sweep_min_rub)
                 continue
 
             signal = strategy.on_orderbook(ob)
-            if not signal:
-                continue
-            if risk.config.long_only and strategy.name != "recommended" and signal.side.value == "SHORT":
+            if not signal or (risk.config.long_only and strategy.name != "recommended" and signal.side.value == "SHORT"):
+                if self.cash_sweep_enabled:
+                    broker.park_idle_cash(buffer_rub=cfg.cash_sweep_buffer_rub, min_sweep_rub=cfg.cash_sweep_min_rub)
                 continue
 
             equity = broker.get_equity()
@@ -244,24 +269,30 @@ class Backtester:
                 now=candle.timestamp,
             )
             if not allowed:
+                if self.cash_sweep_enabled:
+                    broker.park_idle_cash(buffer_rub=cfg.cash_sweep_buffer_rub, min_sweep_rub=cfg.cash_sweep_min_rub)
                 continue
 
             ref_price = ob.best_ask if signal.side.value == "LONG" else ob.best_bid
             lots = risk.calculate_lots(equity=equity, price=ref_price, lot_size=spec.lot_size)
-            if lots <= 0:
-                continue
+            if lots > 0:
+                sl, tp = risk.compute_sl_tp(signal.side, ref_price)
+                broker.open_position(
+                    ticker=candle.ticker,
+                    side=signal.side,
+                    lots=lots,
+                    lot_size=spec.lot_size,
+                    strategy=signal.strategy,
+                    reason=signal.reason,
+                    stop_loss_price=sl,
+                    take_profit_price=tp,
+                )
 
-            sl, tp = risk.compute_sl_tp(signal.side, ref_price)
-            broker.open_position(
-                ticker=candle.ticker,
-                side=signal.side,
-                lots=lots,
-                lot_size=spec.lot_size,
-                strategy=signal.strategy,
-                reason=signal.reason,
-                stop_loss_price=sl,
-                take_profit_price=tp,
-            )
+            if self.cash_sweep_enabled:
+                broker.park_idle_cash(
+                    buffer_rub=cfg.cash_sweep_buffer_rub,
+                    min_sweep_rub=cfg.cash_sweep_min_rub,
+                )
 
         # Закрываем остаточную позицию в конце истории
         for ticker in list(broker.positions.keys()):
@@ -272,6 +303,9 @@ class Backtester:
         return {
             "strategy": strategy_name,
             "candles_processed": len(candles),
+            "final_equity": round(stats["equity"], 2),
+            "net_pnl": round(stats["equity"] - self.initial_balance, 2),
+            "parked_value": round(broker.get_parked_value(), 2),
             "stats": stats,
             "analytics": broker.get_analytics(),
             "equity_curve": broker.equity_curve[-150:],

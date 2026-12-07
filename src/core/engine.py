@@ -6,18 +6,21 @@ from datetime import datetime, timezone
 from src.config import (
     BEST_FORTS_US_INSTRUMENTS,
     CASH_PARK_INSTRUMENT,
+    CASH_PARK_INSTRUMENTS,
     CRYPTO_INSTRUMENTS,
     DEFAULT_INSTRUMENTS,
     InstrumentSpec,
     settings,
 )
+from src.core.broker import AsyncPaperBroker, BaseBroker
 from src.core.models import OrderBook, OrderBookLevel
 from src.core.paper_broker import PaperBroker
 from src.core.risk_manager import RiskConfig, RiskManager
+from src.core.tinvest_broker import TInvestBroker
 from src.feeds.base import BaseMarketFeed
 from src.feeds.bybit_feed import BybitMarketFeed
 from src.feeds.mock_feed import MockMarketFeed
-from src.feeds.tinvest_feed import TInvestMarketFeed, _quotation_to_float
+from src.feeds.tinvest_feed import TInvestMarketFeed
 from src.strategies.adaptive import AdaptiveTrendReversionStrategy
 from src.strategies.auto_router import AutoRouterStrategy
 from src.strategies.base import BaseStrategy
@@ -55,9 +58,11 @@ class TradingEngine:
         commission_rate: float | None = None,
         tinvest_token: str | None = None,
         instruments: dict[str, InstrumentSpec] | None = None,
+        trade_mode: str | None = None,
     ) -> None:
         self.feed_mode = feed_mode or settings.feed_mode
-        self.tinvest_token = tinvest_token if tinvest_token is not None else settings.tinvest_token
+        readonly_tok = tinvest_token if tinvest_token is not None else settings.effective_readonly_token
+        self.tinvest_token = readonly_tok
         if self.feed_mode in ("t_invest", "t_invest_global") and not self.tinvest_token:
             # Автоматический безопасный откат на mock, если токен не задан
             self.feed_mode = "mock"
@@ -75,13 +80,18 @@ class TradingEngine:
             self.strategy_name = "imbalance"
 
         self.strategy: BaseStrategy = STRATEGY_REGISTRY[self.strategy_name]()
-        self.broker = PaperBroker(
-            initial_balance=initial_balance or settings.initial_balance,
-            commission_rate=commission_rate if commission_rate is not None else settings.commission_rate,
-            park_cash_enabled=settings.park_idle_cash,
-            parked_ticker=CASH_PARK_INSTRUMENT.ticker,
-            park_commission_rate=0.0,
-        )
+        req_trade_mode = (trade_mode or settings.trade_mode).lower()
+        live_tok = settings.effective_live_token
+        sandbox_tok = tinvest_token if tinvest_token is not None else settings.effective_sandbox_token
+        if req_trade_mode == "live" and not (settings.allow_live_trading and live_tok and settings.tinvest_live_account_id):
+            req_trade_mode = "paper"
+        elif req_trade_mode == "sandbox" and not sandbox_tok:
+            req_trade_mode = "paper"
+        self.trade_mode: str = req_trade_mode if req_trade_mode in ("paper", "sandbox", "live") else "paper"
+        self._state_lock = asyncio.Lock()
+
+        self._init_balance = initial_balance or settings.initial_balance
+        self._init_commission = commission_rate if commission_rate is not None else settings.commission_rate
         self.risk = RiskManager(
             RiskConfig(
                 max_daily_loss_pct=settings.max_daily_loss_pct,
@@ -94,17 +104,52 @@ class TradingEngine:
                 cooldown_seconds=settings.cooldown_seconds,
                 max_hold_seconds=settings.max_hold_seconds,
                 long_only=settings.long_only,
+                cash_sweep_enabled=settings.park_idle_cash,
+                cash_sweep_ticker=settings.cash_sweep_ticker,
+                cash_sweep_min_rub=settings.cash_sweep_min_rub,
+                cash_sweep_buffer_rub=settings.cash_sweep_buffer_rub,
+                sweep_min_rub=settings.cash_sweep_min_rub,
+                sweep_buffer_pct=settings.sweep_buffer_pct,
+                sweep_cooldown_sec=settings.sweep_cooldown_sec,
             )
         )
+        self.broker: BaseBroker = self._create_broker()
         self.feed: BaseMarketFeed = self._create_feed(self.feed_mode)
-        self.execution_mode: str = "limit"  # "limit" | "market"
+        self.execution_mode: str = "limit" if self.trade_mode == "paper" else "market"
         self.running = False
         self.logs: deque[dict[str, str]] = deque(maxlen=120)
         self._task: asyncio.Task | None = None
         self._tick_counter = 0
 
         self.broker.record_equity_point()
-        self._log("INFO", f"Инициализирован Paper-движок ({self.feed_mode}), стратегия={self.strategy_name}")
+        self._log(
+            "INFO",
+            f"Инициализирован движок (счёт={self.trade_mode}, фид={self.feed_mode}), стратегия={self.strategy_name}",
+        )
+
+    def _create_broker(self) -> BaseBroker:
+        if self.trade_mode in ("sandbox", "live"):
+            tok = settings.effective_live_token if self.trade_mode == "live" else (self.tinvest_token or settings.effective_sandbox_token)
+            return TInvestBroker(
+                token=tok,
+                trade_mode=self.trade_mode,
+                allow_live_trading=settings.allow_live_trading,
+                account_id=settings.tinvest_live_account_id if self.trade_mode == "live" else "",
+                initial_balance=self._init_balance,
+                commission_rate=self._init_commission,
+                park_cash_enabled=self.risk.config.cash_sweep_enabled,
+                parked_ticker=self.risk.config.cash_sweep_ticker,
+                park_commission_rate=0.0,
+                max_single_order_rub=settings.max_single_order_rub,
+                instruments=self.instruments,
+            )
+        return AsyncPaperBroker(
+            initial_balance=self._init_balance,
+            commission_rate=self._init_commission,
+            park_cash_enabled=self.risk.config.cash_sweep_enabled,
+            parked_ticker=self.risk.config.cash_sweep_ticker,
+            park_commission_rate=0.0,
+        )
 
     def _create_feed(self, mode: str) -> BaseMarketFeed:
         if mode == "bybit":
@@ -130,9 +175,34 @@ class TradingEngine:
         self._log("INFO", f"Стратегия переключена на '{name}'")
         return True
 
+    async def switch_trade_mode(self, mode: str) -> tuple[bool, str]:
+        mode = mode.lower().strip()
+        if mode not in ("paper", "sandbox"):
+            return False, "Через UI можно переключаться только между paper и sandbox (live требует .env ALLOW_LIVE_TRADING=true)"
+        if mode == "sandbox" and not self.tinvest_token:
+            return False, "Не задан TINVEST_TOKEN в .env для T-Invest Sandbox"
+        if mode == self.trade_mode:
+            return True, f"Режим счёта уже: {mode}"
+
+        async with self._state_lock:
+            old_broker = self.broker
+            self.trade_mode = mode
+            self.broker = self._create_broker()
+            self.broker.orderbooks = dict(old_broker.orderbooks)
+            if isinstance(old_broker, TInvestBroker):
+                await old_broker.close()
+            if isinstance(self.broker, TInvestBroker):
+                self.execution_mode = "market"
+                sync_res = await self.broker.sync_account()
+                self._log("INFO", f"Переключён счёт на T-Invest Sandbox (кэш={sync_res['cash']:.2f} ₽)")
+            else:
+                self._log("INFO", "Переключён счёт на локальный PaperBroker")
+            self.broker.record_equity_point()
+        return True, f"Режим счёта переключён на {mode}"
+
     def reset_paper(self) -> None:
         prev_books = dict(self.broker.orderbooks)
-        self.broker = PaperBroker(
+        self.broker = AsyncPaperBroker(
             initial_balance=self.broker.initial_balance,
             commission_rate=self.broker.commission_rate,
             park_cash_enabled=self.broker.park_cash_enabled,
@@ -189,7 +259,17 @@ class TradingEngine:
         if "long_only" in updates and updates["long_only"] is not None:
             cfg.long_only = bool(updates["long_only"])
         if "park_idle_cash" in updates and updates["park_idle_cash"] is not None:
-            self.broker.park_cash_enabled = bool(updates["park_idle_cash"])
+            enabled = bool(updates["park_idle_cash"])
+            self.broker.park_cash_enabled = enabled
+            cfg.cash_sweep_enabled = enabled
+        if "cash_sweep_ticker" in updates and updates["cash_sweep_ticker"] in CASH_PARK_INSTRUMENTS:
+            t_sweep = str(updates["cash_sweep_ticker"])
+            self.broker.parked_ticker = t_sweep
+            cfg.cash_sweep_ticker = t_sweep
+        if "cash_sweep_min_rub" in updates and updates["cash_sweep_min_rub"] is not None:
+            val = float(updates["cash_sweep_min_rub"])
+            cfg.cash_sweep_min_rub = val
+            cfg.sweep_min_rub = val
         self._log(
             "INFO",
             f"Обновлены риск-параметры: SL={cfg.stop_loss_pct}%, TP={cfg.take_profit_pct}%, "
@@ -212,28 +292,50 @@ class TradingEngine:
             "commission_rate": self.broker.commission_rate,
             "long_only": cfg.long_only,
             "park_idle_cash": self.broker.park_cash_enabled,
+            "cash_sweep_ticker": cfg.cash_sweep_ticker,
+            "cash_sweep_min_rub": cfg.cash_sweep_min_rub,
         }
 
-    def manual_close_position(self, ticker: str) -> dict | None:
-        trade = self.broker.close_position(ticker, reason="manual_close")
-        if not trade:
-            return None
-        self.risk.register_trade_result(ticker, trade.net_pnl, trade.closed_at)
-        sign = "+" if trade.net_pnl >= 0 else ""
-        self._log(
-            "TRADE",
-            f"MANUAL CLOSE {trade.ticker} ({trade.side.value}) Net: {sign}{trade.net_pnl:.2f} ₽",
-        )
-        return {"ticker": trade.ticker, "net_pnl": round(trade.net_pnl, 2)}
+    async def sync_account(self) -> dict:
+        async with self._state_lock:
+            res = await self.broker.sync_account()
+            cash_flow = float(res.get("cash_flow", 0.0))
+            if cash_flow != 0.0:
+                self.risk.adjust_day_start_equity(cash_flow)
+            return res
 
-    def cancel_pending_order(self, ticker: str) -> bool:
-        order = self.broker.cancel_pending_order(ticker)
-        if not order:
-            return False
-        self._log("INFO", f"Отменён лимитный ордер {order.ticker} {order.side.value} @ {order.limit_price:.2f} ₽")
-        return True
+    async def manual_close_position(self, ticker: str) -> dict | None:
+        async with self._state_lock:
+            trade = await self.broker.close_position(ticker, reason="manual_close")
+            if not trade:
+                return None
+            self.risk.register_trade_result(ticker, trade.net_pnl, trade.closed_at)
+            sign = "+" if trade.net_pnl >= 0 else ""
+            self._log(
+                "TRADE",
+                f"MANUAL CLOSE {trade.ticker} ({trade.side.value}) Net: {sign}{trade.net_pnl:.2f} ₽",
+            )
+            return {"ticker": trade.ticker, "net_pnl": round(trade.net_pnl, 2)}
+
+    async def cancel_pending_order(self, ticker: str) -> bool:
+        async with self._state_lock:
+            order = await self.broker.cancel_pending_order(ticker)
+            if not order:
+                return False
+            self._log("INFO", f"Отменён лимитный ордер {order.ticker} {order.side.value} @ {order.limit_price:.2f} ₽")
+            return True
 
     async def step_once(self) -> None:
+        async with self._state_lock:
+            await self._step_once_locked()
+
+    async def _step_once_locked(self) -> None:
+        if isinstance(self.broker, TInvestBroker) and (self._tick_counter == 0 or self._tick_counter % 15 == 0):
+            sync_res = await self.broker.sync_account()
+            cash_flow = float(sync_res.get("cash_flow", 0.0))
+            if cash_flow != 0.0:
+                self.risk.adjust_day_start_equity(cash_flow)
+
         batch = await self.feed.fetch_batch()
         self._tick_counter += 1
 
@@ -246,7 +348,7 @@ class TradingEngine:
                 self.strategy.on_trade(tick)
 
             # 0. Проверяем отложенные лимитные ордера
-            filled_limit = self.broker.process_pending_orders(ob)
+            filled_limit = await self.broker.process_pending_orders(ob)
             if filled_limit:
                 self._log(
                     "TRADE",
@@ -259,7 +361,7 @@ class TradingEngine:
             if pos is not None:
                 exit_reason = self.risk.check_exit(pos, ob) or self.strategy.should_close(pos, ob)
                 if exit_reason:
-                    trade = self.broker.close_position(ob.ticker, reason=exit_reason)
+                    trade = await self.broker.close_position(ob.ticker, reason=exit_reason)
                     if trade:
                         self.risk.register_trade_result(ob.ticker, trade.net_pnl, trade.closed_at)
                         sign = "+" if trade.net_pnl >= 0 else ""
@@ -299,7 +401,7 @@ class TradingEngine:
             sl, tp = self.risk.compute_sl_tp(signal.side, ref_price)
             if self.execution_mode == "limit":
                 limit_price = ob.best_bid if signal.side.value == "LONG" else ob.best_ask
-                pending = self.broker.place_limit_order(
+                pending = await self.broker.place_limit_order(
                     ticker=ob.ticker,
                     side=signal.side,
                     lots=lots,
@@ -318,7 +420,7 @@ class TradingEngine:
                         f"@ {pending.limit_price:.2f} ₽",
                     )
             else:
-                opened = self.broker.open_position(
+                opened = await self.broker.open_position(
                     ticker=ob.ticker,
                     side=signal.side,
                     lots=lots,
@@ -337,39 +439,37 @@ class TradingEngine:
 
         if self.broker.park_cash_enabled:
             await self._refresh_cash_park_orderbook()
-            self.broker.park_idle_cash()
+            sweep_rub = self.risk.should_sweep(
+                free_rub=self.broker.cash,
+                equity=self.broker.get_equity(),
+                reserved_cash=self.broker.get_reserved_cash(),
+            )
+            if sweep_rub > 0:
+                op_buffer = max(
+                    self.risk.config.cash_sweep_buffer_rub,
+                    max(0.0, self.broker.get_equity()) * (self.risk.config.sweep_buffer_pct / 100.0),
+                )
+                await self.broker.park_idle_cash(
+                    buffer_rub=op_buffer,
+                    min_sweep_rub=self.risk.config.sweep_min_rub,
+                )
 
         if self._tick_counter % 5 == 0:
             self.broker.record_equity_point()
 
     async def _refresh_cash_park_orderbook(self) -> None:
-        ticker = CASH_PARK_INSTRUMENT.ticker
+        ticker = self.broker.parked_ticker or CASH_PARK_INSTRUMENT.ticker
+        spec = CASH_PARK_INSTRUMENTS.get(ticker, CASH_PARK_INSTRUMENT)
         if isinstance(self.feed, TInvestMarketFeed) and (
             ticker not in self.broker.orderbooks or self._tick_counter % 10 == 1
         ):
-            ob_data = await self.feed._post(
-                "tinkoff.public.invest.api.contract.v1.MarketDataService/GetOrderBook",
-                {"figi": CASH_PARK_INSTRUMENT.figi, "depth": 1},
-            )
-            if ob_data:
-                bids = [
-                    OrderBookLevel(price=_quotation_to_float(l.get("price")), quantity=int(l.get("quantity", 0)))
-                    for l in ob_data.get("bids", [])
-                    if _quotation_to_float(l.get("price")) > 0
-                ]
-                asks = [
-                    OrderBookLevel(price=_quotation_to_float(l.get("price")), quantity=int(l.get("quantity", 0)))
-                    for l in ob_data.get("asks", [])
-                    if _quotation_to_float(l.get("price")) > 0
-                ]
-                if bids and asks:
-                    self.broker.update_orderbook(
-                        OrderBook(ticker=ticker, timestamp=datetime.now(timezone.utc), bids=bids, asks=asks)
-                    )
-                    return
+            ob = await self.feed.fetch_orderbook(ticker=ticker, figi=spec.figi, depth=1)
+            if ob:
+                self.broker.update_orderbook(ob)
+                return
 
         if ticker not in self.broker.orderbooks:
-            p = CASH_PARK_INSTRUMENT.base_price
+            p = spec.base_price
             self.broker.update_orderbook(
                 OrderBook(
                     ticker=ticker,
@@ -482,7 +582,9 @@ class TradingEngine:
         ]
 
         return {
-            "paper_only": True,
+            "paper_only": self.trade_mode != "live",
+            "trade_mode": self.trade_mode,
+            "live_allowed": bool(self.trade_mode == "live" and settings.allow_live_trading),
             "running": self.running,
             "feed_mode": self.feed_mode,
             "tinvest_configured": bool(self.tinvest_token),

@@ -36,6 +36,10 @@ class FeedModePayload(BaseModel):
     mode: str
 
 
+class TradeModePayload(BaseModel):
+    mode: str
+
+
 class RiskUpdatePayload(BaseModel):
     max_daily_loss_pct: float | None = Field(default=None, ge=0.1, le=50.0)
     max_position_pct: float | None = Field(default=None, ge=1.0, le=100.0)
@@ -49,6 +53,8 @@ class RiskUpdatePayload(BaseModel):
     commission_rate: float | None = Field(default=None, ge=0.0, le=0.05)
     long_only: bool | None = None
     park_idle_cash: bool | None = None
+    cash_sweep_ticker: str | None = None
+    cash_sweep_min_rub: float | None = Field(default=None, ge=0.0, le=1_000_000.0)
 
 
 def _is_allowed_origin(origin: str | None) -> bool:
@@ -94,7 +100,8 @@ def create_app(auto_start: bool = True) -> FastAPI:
 
     @app.post("/api/reset")
     async def reset_bot() -> dict:
-        engine.reset_paper()
+        async with engine._state_lock:
+            engine.reset_paper()
         return {"status": "reset"}
 
     @app.post("/api/strategy")
@@ -117,6 +124,17 @@ def create_app(auto_start: bool = True) -> FastAPI:
             raise HTTPException(status_code=400, detail=msg)
         return {"feed_mode": engine.feed_mode, "message": msg}
 
+    @app.post("/api/trade-mode")
+    async def switch_trade_mode(payload: TradeModePayload) -> dict:
+        ok, msg = await engine.switch_trade_mode(payload.mode)
+        if not ok:
+            raise HTTPException(status_code=400, detail=msg)
+        return {"trade_mode": engine.trade_mode, "message": msg}
+
+    @app.post("/api/broker/sync")
+    async def sync_broker() -> dict:
+        return await engine.sync_account()
+
     @app.post("/api/risk")
     async def update_risk(payload: RiskUpdatePayload) -> dict:
         updates = payload.model_dump(exclude_none=True)
@@ -125,14 +143,14 @@ def create_app(auto_start: bool = True) -> FastAPI:
 
     @app.post("/api/positions/{ticker}/close")
     async def manual_close(ticker: str) -> dict:
-        res = engine.manual_close_position(ticker.upper())
+        res = await engine.manual_close_position(ticker.upper())
         if not res:
             raise HTTPException(status_code=404, detail="Open position not found")
         return res
 
     @app.post("/api/orders/{ticker}/cancel")
     async def cancel_order(ticker: str) -> dict:
-        if not engine.cancel_pending_order(ticker.upper()):
+        if not await engine.cancel_pending_order(ticker.upper()):
             raise HTTPException(status_code=404, detail="Pending order not found")
         return {"status": "cancelled", "ticker": ticker.upper()}
 
@@ -181,6 +199,8 @@ def create_app(auto_start: bool = True) -> FastAPI:
         bt = Backtester(
             initial_balance=engine.broker.initial_balance,
             commission_rate=engine.broker.commission_rate,
+            cash_sweep_enabled=engine.risk.config.cash_sweep_enabled,
+            cash_sweep_ticker=engine.risk.config.cash_sweep_ticker,
         )
         res = bt.run(candles=candles, strategy_name=payload.strategy, risk_config=engine.risk.config)
         res["source"] = source
@@ -193,6 +213,8 @@ def create_app(auto_start: bool = True) -> FastAPI:
         bt = Backtester(
             initial_balance=engine.broker.initial_balance,
             commission_rate=engine.broker.commission_rate,
+            cash_sweep_enabled=engine.risk.config.cash_sweep_enabled,
+            cash_sweep_ticker=engine.risk.config.cash_sweep_ticker,
         )
         comparison = bt.compare_strategies(candles=candles, risk_config=engine.risk.config)
         return {

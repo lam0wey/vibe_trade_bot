@@ -184,14 +184,26 @@ RECOMMENDED_RULES: dict[str, tuple[str, bool]] = {
     "XRPUSDT": ("dual_ema", False),
 }
 
-CASH_PARK_INSTRUMENT = InstrumentSpec(
-    ticker="TMON",
-    figi="TCS10A106DL2",
-    name="Т-Капитал Денежный рынок",
-    lot_size=1.0,
-    min_price_step=0.01,
-    base_price=140.0,
-)
+CASH_PARK_INSTRUMENTS: dict[str, InstrumentSpec] = {
+    "TMON": InstrumentSpec(
+        ticker="TMON",
+        figi="TCS10A106DL2",
+        name="Т-Капитал Денежный рынок",
+        lot_size=1.0,
+        min_price_step=0.01,
+        base_price=140.0,
+    ),
+    "LQDT": InstrumentSpec(
+        ticker="LQDT",
+        figi="TCS60A1014L8",
+        name="ВИМ – Ликвидность",
+        lot_size=1.0,
+        min_price_step=0.0001,
+        base_price=1.55,
+    ),
+}
+
+CASH_PARK_INSTRUMENT = CASH_PARK_INSTRUMENTS["TMON"]
 
 
 class Settings(BaseSettings):
@@ -202,7 +214,15 @@ class Settings(BaseSettings):
     )
 
     feed_mode: str = "mock"  # "mock" | "t_invest"
+    trade_mode: str = "paper"  # "paper" | "sandbox" | "live"
+    allow_live_trading: bool = False  # Явный предохранитель для TRADE_MODE=live
     tinvest_token: str = ""
+    tinvest_readonly_token: str = ""
+    tinvest_sandbox_token: str = ""
+    tinvest_live_token: str = ""
+    tinvest_live_account_id: str = ""
+    max_single_order_rub: float = 500_000.0
+    account_sync_interval_sec: float = 15.0
     initial_balance: float = 100_000.0
     commission_rate: float = 0.0005  # 0.05% за сделку
     default_strategy: str = "recommended"  # "recommended" | "supertrend" | "dual_ema" | "adaptive" | "auto" | "imbalance" | "impulse_vwap" | "mean_reversion"
@@ -220,6 +240,23 @@ class Settings(BaseSettings):
     max_hold_seconds: float = 86400.0 * 90
     long_only: bool = True
     park_idle_cash: bool = True
+    cash_sweep_ticker: str = "TMON"
+    cash_sweep_min_rub: float = 5000.0
+    cash_sweep_buffer_rub: float = 100.0
+    sweep_buffer_pct: float = 15.0
+    sweep_cooldown_sec: float = 600.0
+
+    @property
+    def effective_readonly_token(self) -> str:
+        return self.tinvest_readonly_token or self.tinvest_token
+
+    @property
+    def effective_sandbox_token(self) -> str:
+        return self.tinvest_sandbox_token or self.tinvest_token
+
+    @property
+    def effective_live_token(self) -> str:
+        return self.tinvest_live_token
 
 
 settings = Settings()
