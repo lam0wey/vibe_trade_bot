@@ -30,8 +30,9 @@ async def fetch_tinvest_candles(
     token: str,
     ticker: str = "SBER",
     hours: int = 24,
+    interval: str = "CANDLE_INTERVAL_1_MIN",
 ) -> list[HistoricalCandle]:
-    """Загрузить 1-минутные исторические свечи из T-Invest API (только чтение)."""
+    """Загрузить исторические свечи из T-Invest API (только чтение)."""
     spec = (DEFAULT_INSTRUMENTS | BEST_FORTS_US_INSTRUMENTS).get(ticker)
     if not spec or not token:
         return []
@@ -47,7 +48,7 @@ async def fetch_tinvest_candles(
                     "figi": spec.figi,
                     "from": from_dt.isoformat(),
                     "to": now.isoformat(),
-                    "interval": "CANDLE_INTERVAL_1_MIN",
+                    "interval": interval,
                 },
             )
             if resp.status_code != 200:
@@ -204,7 +205,9 @@ class Backtester:
             eq = broker.get_equity()
             if risk.should_sweep(free_rub=broker.cash, equity=eq, reserved_cash=broker.get_reserved_cash(), now=ts) > 0:
                 op_buffer = max(cfg.sweep_buffer_rub, max(0.0, eq) * (cfg.sweep_buffer_pct / 100.0))
-                broker.park_idle_cash(buffer_rub=op_buffer, min_sweep_rub=cfg.sweep_min_rub)
+                parked = broker.park_idle_cash(buffer_rub=op_buffer, min_sweep_rub=cfg.sweep_min_rub)
+                if parked > 0:
+                    risk.register_sweep(ts)
 
         for candle in candles:
             if self.cash_sweep_enabled:

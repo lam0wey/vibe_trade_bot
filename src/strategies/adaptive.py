@@ -10,6 +10,7 @@ from src.strategies.base import BaseStrategy
 @dataclass
 class _Bar:
     bar_id: int
+    start_minute: int
     last_minute: int
     minutes_count: int
     o: float
@@ -54,6 +55,7 @@ class AdaptiveTrendReversionStrategy(BaseStrategy):
             self._bar_seq[ticker] += 1
             self._current[ticker] = _Bar(
                 bar_id=self._bar_seq[ticker],
+                start_minute=minute_id,
                 last_minute=minute_id,
                 minutes_count=1,
                 o=price,
@@ -63,7 +65,9 @@ class AdaptiveTrendReversionStrategy(BaseStrategy):
             )
             return
 
-        if minute_id != cur.last_minute and cur.minutes_count >= self.bar_minutes:
+        if minute_id != cur.last_minute and (
+            cur.minutes_count >= self.bar_minutes or (minute_id - cur.start_minute) >= self.bar_minutes
+        ):
             buf = self._bars[ticker]
             buf.append(cur)
             if len(buf) > 120:
@@ -71,6 +75,7 @@ class AdaptiveTrendReversionStrategy(BaseStrategy):
             self._bar_seq[ticker] += 1
             self._current[ticker] = _Bar(
                 bar_id=self._bar_seq[ticker],
+                start_minute=minute_id,
                 last_minute=minute_id,
                 minutes_count=1,
                 o=price,

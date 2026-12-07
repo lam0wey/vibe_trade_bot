@@ -245,16 +245,18 @@ class TradingEngine:
         if mode == self.feed_mode:
             return True, f"Фид уже работает в режиме {mode}"
 
-        old_feed = self.feed
-        self.feed_mode = mode
-        if mode == "bybit":
-            self.instruments = CRYPTO_INSTRUMENTS
-        elif mode == "t_invest_global":
-            self.instruments = BEST_FORTS_US_INSTRUMENTS
-        else:
-            self.instruments = DEFAULT_INSTRUMENTS
-        self.broker.orderbooks.clear()
-        self.feed = self._create_feed(mode)
+        async with self._state_lock:
+            old_feed = self.feed
+            self.feed_mode = mode
+            if mode == "bybit":
+                self.instruments = CRYPTO_INSTRUMENTS
+            elif mode == "t_invest_global":
+                self.instruments = BEST_FORTS_US_INSTRUMENTS
+            else:
+                self.instruments = DEFAULT_INSTRUMENTS
+            self.broker.orderbooks.clear()
+            self.feed = self._create_feed(mode)
+            self._warmed_up_strategy = None
         await old_feed.close()
         self._log("INFO", f"Источник котировок переключён на '{mode}'")
         return True, f"Переключено на {mode}"
@@ -321,9 +323,8 @@ class TradingEngine:
             res = await self.broker.sync_account()
             if res.get("first_sync") and res.get("equity", 0) > 0:
                 self.risk.reset_day_baseline(res["equity"])
-            cash_flow = float(res.get("cash_flow", 0.0))
-            if cash_flow != 0.0:
-                self.risk.adjust_day_start_equity(cash_flow)
+            elif float(res.get("cash_flow", 0.0)) != 0.0:
+                self.risk.adjust_day_start_equity(float(res["cash_flow"]))
             return res
 
     async def manual_close_position(self, ticker: str) -> dict | None:
@@ -352,15 +353,21 @@ class TradingEngine:
             await self._step_once_locked()
 
     async def _step_once_locked(self) -> None:
+        if self._warmed_up_strategy != self.strategy_name and self.feed_mode != "mock":
+            try:
+                await self.warmup_strategy()
+            except Exception as exc:
+                self._warmed_up_strategy = self.strategy_name
+                self._log("WARN", f"Прогрев стратегии пропущен: {exc}")
+
         if isinstance(self.broker, TInvestBroker) and (
             self.broker.needs_sync or self._tick_counter == 0 or self._tick_counter % 15 == 0
         ):
             sync_res = await self.broker.sync_account()
             if sync_res.get("first_sync") and sync_res.get("equity", 0) > 0:
                 self.risk.reset_day_baseline(sync_res["equity"])
-            cash_flow = float(sync_res.get("cash_flow", 0.0))
-            if cash_flow != 0.0:
-                self.risk.adjust_day_start_equity(cash_flow)
+            elif float(sync_res.get("cash_flow", 0.0)) != 0.0:
+                self.risk.adjust_day_start_equity(float(sync_res["cash_flow"]))
 
         batch = await self.feed.fetch_batch()
         self._tick_counter += 1
@@ -475,10 +482,12 @@ class TradingEngine:
                     self.risk.config.sweep_buffer_rub,
                     max(0.0, self.broker.get_equity()) * (self.risk.config.sweep_buffer_pct / 100.0),
                 )
-                await self.broker.park_idle_cash(
+                parked = await self.broker.park_idle_cash(
                     buffer_rub=op_buffer,
                     min_sweep_rub=self.risk.config.sweep_min_rub,
                 )
+                if parked > 0:
+                    self.risk.register_sweep()
 
         if self._tick_counter % 5 == 0:
             self.broker.record_equity_point()
@@ -512,14 +521,24 @@ class TradingEngine:
         from src.core.backtester import fetch_bybit_candles, fetch_tinvest_candles
         from src.core.models import TradeTick
 
+        is_daily = self.strategy_name in ("dual_ema", "supertrend", "recommended")
         total_ticks = 0
         for ticker in self.instruments:
             candles = []
             try:
                 if self.feed_mode == "bybit":
-                    candles = await fetch_bybit_candles(ticker=ticker, interval="60", limit=120)
+                    candles = await fetch_bybit_candles(
+                        ticker=ticker,
+                        interval="D" if is_daily else "60",
+                        limit=90 if is_daily else 120,
+                    )
                 elif self.feed_mode in ("t_invest", "t_invest_global") and self.tinvest_token:
-                    candles = await fetch_tinvest_candles(token=self.tinvest_token, ticker=ticker, hours=72)
+                    candles = await fetch_tinvest_candles(
+                        token=self.tinvest_token,
+                        ticker=ticker,
+                        hours=24 * 90 if is_daily else 24 * 7,
+                        interval="CANDLE_INTERVAL_DAY" if is_daily else "CANDLE_INTERVAL_HOUR",
+                    )
             except Exception:
                 candles = []
             for c in candles:

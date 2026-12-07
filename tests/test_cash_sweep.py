@@ -67,6 +67,7 @@ def test_risk_manager_should_sweep_respects_buffer_pct_threshold_and_cooldown():
     assert rm.should_sweep(free_rub=19_000.0, equity=100_000.0, now=t0) == 0.0
     # free_rub=25k -> sweepable=10k >= 5k -> 10k
     assert rm.should_sweep(free_rub=25_000.0, equity=100_000.0, now=t0) == 10_000.0
+    rm.register_sweep(t0)
     # Через 60 сек срабатывает cooldown -> 0
     assert rm.should_sweep(free_rub=25_000.0, equity=100_000.0, now=t0 + timedelta(seconds=60)) == 0.0
     # Через 601 сек cooldown прошёл -> снова паркует

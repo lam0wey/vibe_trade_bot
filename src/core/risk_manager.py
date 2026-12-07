@@ -65,8 +65,11 @@ class RiskManager:
         sweepable = free_rub - reserved_cash - op_buffer
         if sweepable < self.config.sweep_min_rub:
             return 0.0
-        self._last_sweep_time = current_time
         return sweepable
+
+    def register_sweep(self, now: datetime | None = None) -> None:
+        """Фиксирует время успешной парковки кэша для отсчёта cooldown."""
+        self._last_sweep_time = now or datetime.now(timezone.utc)
 
     def reset_day_baseline(self, equity: float, now: datetime | None = None) -> None:
         """Синхронизирует базу дневного убытка с реальным балансом счёта при первом sync_account."""

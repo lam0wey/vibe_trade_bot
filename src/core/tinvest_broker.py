@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import uuid
 import httpx
@@ -78,6 +78,7 @@ class TInvestBroker(BaseBroker):
         self._first_sync_done: bool = False
         self._pending_cash_flow: float = 0.0
         self._last_ops_sync_at: datetime | None = None
+        self._seen_operation_ids: set[str] = set()
         self._status_cache: dict[str, tuple[datetime, bool, str]] = {}
         self.needs_sync: bool = False
         self.last_order_id: str | None = None
@@ -246,28 +247,36 @@ class TInvestBroker(BaseBroker):
                             self.parked_avg_price = cur_p
 
             now = datetime.now(timezone.utc)
+            first_sync = not self._first_sync_done
             cash_flow = 0.0
             if self.trade_mode == "sandbox":
-                cash_flow = self._pending_cash_flow
+                cash_flow = 0.0 if first_sync else self._pending_cash_flow
                 self._pending_cash_flow = 0.0
             elif self.trade_mode == "live" and self._last_ops_sync_at is not None:
+                from_dt = self._last_ops_sync_at - timedelta(minutes=2)
                 ops_data = await self._post(
                     "tinkoff.public.invest.api.contract.v1.OperationsService/GetOperations",
                     {
                         "accountId": acc_id,
-                        "from": self._last_ops_sync_at.isoformat(),
+                        "from": from_dt.isoformat(),
                         "to": now.isoformat(),
                         "state": "OPERATION_STATE_EXECUTED",
                     },
                 )
                 for op in (ops_data or {}).get("operations", []):
+                    op_id = str(op.get("id", ""))
+                    if op_id:
+                        if op_id in self._seen_operation_ids:
+                            continue
+                        self._seen_operation_ids.add(op_id)
+                        if len(self._seen_operation_ids) > 2000:
+                            self._seen_operation_ids = set(list(self._seen_operation_ids)[-1000:])
                     op_type = op.get("operationType", "")
                     if op_type in ("OPERATION_TYPE_INPUT", "OPERATION_TYPE_OUTPUT"):
                         amt = float(_dec_q(op.get("payment")))
                         cash_flow += amt if op_type == "OPERATION_TYPE_INPUT" else -abs(amt)
             self._last_ops_sync_at = now
 
-            first_sync = not self._first_sync_done
             synced_equity = self.get_equity()
             if first_sync and synced_equity > 0:
                 self._first_sync_done = True
@@ -518,26 +527,33 @@ class TInvestBroker(BaseBroker):
         if not res:
             return None
 
+        executed_lots = int(res.get("lotsExecuted", pos.lots))
+        if executed_lots <= 0:
+            return None
+        executed_lots = min(executed_lots, pos.lots)
+        closed_shares = min(pos.shares, executed_lots * pos.lot_size)
+        entry_comm_part = pos.entry_commission * (closed_shares / pos.shares) if pos.shares > 0 else 0.0
+
         exit_price = float(_dec_q(res.get("executedOrderPrice"))) or ref_price
-        exit_comm = float(_dec_q(res.get("executedCommission"))) or (pos.shares * exit_price * self.commission_rate)
+        exit_comm = float(_dec_q(res.get("executedCommission"))) or (closed_shares * exit_price * self.commission_rate)
         gross_pnl = (
-            (exit_price - pos.entry_price) * pos.shares
+            (exit_price - pos.entry_price) * closed_shares
             if pos.side == Side.LONG
-            else (pos.entry_price - exit_price) * pos.shares
+            else (pos.entry_price - exit_price) * closed_shares
         )
-        total_comm = pos.entry_commission + exit_comm
+        total_comm = entry_comm_part + exit_comm
         net_pnl = gross_pnl - total_comm
 
         if pos.side == Side.LONG:
-            self.cash += pos.shares * exit_price - exit_comm
+            self.cash += closed_shares * exit_price - exit_comm
         else:
-            self.cash = max(0.0, self.cash - (pos.shares * exit_price + exit_comm))
+            self.cash = max(0.0, self.cash - (closed_shares * exit_price + exit_comm))
 
         trade = ClosedTrade(
             ticker=pos.ticker,
             side=pos.side,
-            lots=pos.lots,
-            shares=pos.shares,
+            lots=executed_lots,
+            shares=closed_shares,
             entry_price=pos.entry_price,
             exit_price=exit_price,
             gross_pnl=gross_pnl,
@@ -549,7 +565,12 @@ class TInvestBroker(BaseBroker):
             opened_at=pos.opened_at,
             closed_at=ob.timestamp if ob else datetime.now(timezone.utc),
         )
-        del self.positions[ticker]
+        if executed_lots < pos.lots:
+            pos.lots -= executed_lots
+            pos.shares = max(0, pos.shares - closed_shares)
+            pos.entry_commission = max(0.0, pos.entry_commission - entry_comm_part)
+        else:
+            del self.positions[ticker]
         self.closed_trades.append(trade)
         self._update_drawdown()
         self.record_equity_point(
